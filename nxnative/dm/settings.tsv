@@ -37,6 +37,9 @@ DM_FSLOG	str		debug	?	hle_fs.c	line-buffered: runs end at the time-limit alarm o
 DM_FSLOG_HASH	str		debug	?	hle_fs.c	DM_FSLOG_HASH=1: append a column with the FNV-1a 64 of the content read (to compare whether the bytes read from two resource packs match)
 DM_FULLSCREEN	str		debug,ios	?	front_mac.m	start in fullscreen
 DM_GAME_ARGS_ADD	str		debug	start	main.c	more arguments after the profile's `game_args`, split at spaces: an engine's own options tried without a new port. A shipping Unreal build ignores `-dpcvars=` and `-ini:` (Final Fantasy Resonance: `r.ScreenPercentage=25` changed nothing)
+DM_GAMEPATCH_FPS	int		app	start	loader.c	Sonic X Shadow Generations verified in-memory frame pacing patch: 30, 60 or 120 fps
+DM_GAME_RENDER_HEIGHT	int		app	start	loader.c	Sonic X Shadow Generations guest render height selected in Graphics
+DM_GAME_RENDER_WIDTH	int		app	start	loader.c	Sonic X Shadow Generations guest render width selected in Graphics
 DM_GAME_ENV	str		debug	?	hle_os.c	
 DM_GLSLC_CAPTURE	str		debug	?	hle_glslc.c	
 DM_GL_ACTIVE	str		debug	?	gfx_vk_shader.c	
@@ -213,6 +216,8 @@ DM_STEADY_REALTIME	bool	0	profile	?	hle_time.c	1 = the steady clock follows real
 DM_SVC	str		debug	?	main.c	
 DM_SVC_SPIN	bool		debug	live	hle_thread.c	the SVC layer's lock G and guest waits sleep at once, as before (default: taking G spins a few microseconds before sleeping, and a guest thread that waits on a lock, condition variable, address or synchronization object spins on its wake flag first, `DM_SVC_SPIN_US`, before it parks; a thread whose 
 DM_SVC_SPIN_US	bool		debug	live	hle_thread.c	how long a guest wait spins before it parks (30)
+DM_SXS_FAST_AO	bool	1	profile	start	gfx_vk_shader.c	Sonic X Shadow Generations: bypass the 261-tap HBAO pixel shaders with a fast (1,1,1,1) early-return
+DM_SXS_FAST_SSSS	bool	1	profile	start	gfx_vk_shader.c gfx_vk_exec.c	Sonic X Shadow Generations: bypass the two expensive SSSS skin-blur passes by combining diffuse+specular directly in tiled deferred compute
 DM_SYMCHECK	str		debug	?	loader.c	
 DM_SYSDATA	str		porter	?	hle_fs.c hle_sdk16.c	the system data folder (firmware titles the porter extracted)
 DM_TEMP	str		app	start	hle_fs.c front_android.c main.m	the host's temp folder (the app's internal temp/); default $DM_ROOT/run/platform/temp
@@ -269,6 +274,7 @@ DM_VK_NOPREWARM	str		debug	start	gfx_vk_exec.c	no pipeline prewarm, and no compu
 DM_VK_NO_ZEROCOPY	str		debug	?	gfx_vk_core.c	DM_VK_NO_ZEROCOPY (set at all): every pool copied
 DM_VK_ORDER_KEEP	int		debug	?	gfx_vk_exec.c	
 DM_VK_PACE	bool		debug	live	gfx_vk_present.c	present without desired times (`VK_GOOGLE_display_timing`): frames go out at the first vsync after they are latched, as before. On, each frame is timed at the last one's plus the game's period on the display's vsync grid; the log's `[perf] display timing` line counts resyncs (a longer frame where th
+DM_VK_PRESENT_EXTENTS	bool		debug	start	gfx_vk_present.c	log changes to the presented image size and crop
 DM_VK_PASSDUMP	bool		debug	live	gfx_vk_exec.c	dump each pass's first colour target and its depth (PPM, NaN counts, depth stretched) for one frame; `=N` waits N−1 presents first. **The dump adds barriers and depth reads, which can hide bugs**
 DM_VK_PASSDUMP_CROP	str		debug	live	gfx_vk_exec.c	Copy only this bounded rectangle of the selected colour image, reducing memory and disk use for temporal numeric probes. Origin is logged; an empty value restores full images.
 DM_VK_PASSDUMP_DEPTH	bool		debug	start	gfx_vk_exec.c	with `DM_VK_PASSDUMP_SIZE`, the size-filtered passes' depth too; every depth dump also writes its raw values as float32 (`<name>.f32` beside the PPM)

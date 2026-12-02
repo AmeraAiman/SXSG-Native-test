@@ -23,3 +23,4 @@ extern vk_gpu g_vk_gpu;
 void vk_quirks_init(VkPhysicalDevice pd, const VkPhysicalDeviceProperties *p);   // after vkGetPhysicalDeviceProperties: fills both and logs the table
 static inline int vk_quirk(enum vk_quirk q) { return g_vk_quirks[q]; }
 const char *vk_driver_kind(void);   // "qualcomm", "turnip", "mali", ... or "unknown": for logs and porter's driver choice
+int vk_is_mali(void);                // ARM Mali (proprietary or PanVK)

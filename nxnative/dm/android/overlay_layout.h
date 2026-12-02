@@ -133,7 +133,9 @@ static inline uint64_t ov_face_combo(const ov_ctl *layout, float x, float y, flo
     }
     return 0;
 }
+int dm_overlay_legacy_touch(void);
 static inline uint64_t ov_button_bits(const ov_ctl *layout, const ov_ctl *button, float x, float y, float W, float H) {
+    if (button->btn == DM_BTN_ZR && dm_overlay_legacy_touch()) return DM_BTN_Y; // Legacy moves Boost from ZR to Y on the Switch layout.
     uint64_t pair = (button->btn & (DM_BTN_A | DM_BTN_B | DM_BTN_X | DM_BTN_Y)) ? ov_face_combo(layout, x, y, W, H) : 0;
     return pair && (pair & button->btn) ? pair : button->btn;
 }
@@ -148,22 +150,28 @@ enum { OVT_IDLE, OVT_HELD, OVT_KNOB, OVT_DECOR };   // a button or a stick's bas
 typedef struct { int ctl, dir, state; float u, v, w, h, ox, oy; } ov_tsprite;   // dir: OV_DPAD_BITS's index, -1 none; u, v, w, h: in the atlas, texels; ox, oy: top left, CSS px
 typedef struct { int layout, w, h; uint8_t *px; float dh, scale, travel, alpha; int n; ov_tsprite *sp; } ov_theme;   // px: w x h RGBA; dh: the design's height;
                                                                                                                        // scale: texels per CSS px; travel: the knob's, CSS px
-const ov_theme *dm_overlay_theme(int layout);   // the theme's sprites for a layout, NULL when the app has none (it keeps its pixels until dm_overlay_theme_done)
+const ov_theme *dm_overlay_theme(int layout);   // the theme's sprites for a layout, NULL when the app has none
+int dm_overlay_theme_key(void);
+void dm_overlay_theme_reload(const ov_theme *t);
 void dm_overlay_theme_done(const ov_theme *t);   // the pixels are on the GPU: their memory can go
 
 // ---- the pause menu: a panel in the middle of the window: a row of tabs, the open tab's rows, and Resume. Everything is placed in a panel rectangle p
 // (x, y, width, height: the window's for touches, the raster's for drawing), so the touches and the drawing agree ----
-enum { OVM_OVERLAY, OVM_OPACITY, OVM_EDIT, OVM_RUMBLE, OVM_FPS, OVM_MODE, OVM_EXPORT, OVM_IMPORT, OVM_PAD, OVM_AUDIO, OVM_RESUME, OVM_TAB, OVM_N };   // OVM_TAB: the tabs' row;
-            // OVM_EDIT: the layout editor; OVM_MODE: handheld (performance) or docked (resolution); OVM_EXPORT, OVM_IMPORT: the save manager (saves_android.c);
-            // OVM_PAD: a controller's face buttons by their position or by their label (front_android.c pad_labels)
-#define OVM_TABS 2
-#define OVM_PER_TAB 5
-static const int OVM_TAB_ITEMS[OVM_TABS][OVM_PER_TAB] = {{OVM_OVERLAY, OVM_OPACITY, OVM_EDIT, OVM_RUMBLE, OVM_PAD}, {OVM_FPS, OVM_MODE, OVM_EXPORT, OVM_IMPORT, OVM_AUDIO}};
-static const char *const OVM_TAB_NAMES[OVM_TABS] = {"Gamepad", "Game"};
+enum { OVM_OVERLAY, OVM_OPACITY, OVM_EDIT, OVM_RUMBLE, OVM_PAD, OVM_SCHEME, OVM_EXPORT, OVM_IMPORT, OVM_AUDIO, OVM_MODE, OVM_SCALE, OVM_DRIVER, OVM_TARGET, OVM_FPS, OVM_DIAGNOSTICS, OVM_RESUME, OVM_TAB, OVM_N };   // OVM_TAB: the tabs' row;
+            // OVM_EDIT: the layout editor; OVM_MODE: internal render resolution; OVM_EXPORT, OVM_IMPORT: the save manager (saves_android.c);
+            // OVM_PAD: a controller's face buttons by their position or by their label (front_android.c pad_labels); OVM_SCHEME: Auto/Standard/Classic gamepad layout
+#define OVM_TABS 3
+#define OVM_PER_TAB 6
+static const int OVM_TAB_ITEMS[OVM_TABS][OVM_PER_TAB] = {
+    {OVM_OVERLAY, OVM_OPACITY, OVM_EDIT, OVM_RUMBLE, OVM_PAD, OVM_SCHEME},
+    {OVM_EXPORT, OVM_IMPORT, OVM_AUDIO, -1, -1, -1},
+    {OVM_MODE, OVM_SCALE, OVM_DRIVER, OVM_TARGET, OVM_FPS, OVM_DIAGNOSTICS}
+};
+static const char *const OVM_TAB_NAMES[OVM_TABS] = {"Gamepad", "Game", "Graphics"};
 #define OVM_ROWS (OVM_PER_TAB + 2)   // the tabs, a tab's rows (as many for every tab: the panel keeps its size), Resume
 int dm_menu_audio_available(void);
 static inline int ov_menu_item(int tab, int row) {
-    int item = row == 0 ? OVM_TAB : row == OVM_ROWS - 1 ? OVM_RESUME : row > 0 && row < OVM_ROWS - 1 ? OVM_TAB_ITEMS[tab & 1][row - 1] : -1;
+    int item = row == 0 ? OVM_TAB : row == OVM_ROWS - 1 ? OVM_RESUME : row > 0 && row < OVM_ROWS - 1 ? OVM_TAB_ITEMS[tab][row - 1] : -1;
     return item == OVM_AUDIO && !dm_menu_audio_available() ? -1 : item;
 }
 #define OV_MENU_ROW 0.115f   // row height, of the window's height
@@ -175,6 +183,13 @@ static inline int ov_menu_item(int tab, int row) {
 // (0 = none), bit 8 the open tab, bits 9..15 the opacity in percent, bits 20..23 the last export's outcome (OVX_*), bits 24..27 a count of exports (its name
 // changes with each). Bit 16: the text entry's panel instead (its edit count below); bit 17: the layout editor (OVE_ST_* below); bit 18: the save picker (OVS_ST)
 #define OVT_ST 0x10000   // the mode bits of dm_menu_state, one each: OVT_ST the text entry, OVE_ST the layout editor, OVS_ST the save picker (tests/test_menu_bits.py)
+// Normal menu state also uses bit 19 for the high tab bit and bits 29..30 for target FPS.
+static inline int ov_menu_state_tab(int state) { return ((state >> 8) & 1) | ((state >> 18) & 2); }
+// Graphics-only state bits: scale 20..21, driver 22, resolution 23..25, diagnostics 26, Turnip allowed 27.
+#define OVM_RESOLUTION_SHIFT 23
+#define OVM_DIAGNOSTICS_BIT 26
+static inline int ov_menu_state_fps(int state) { return (state >> 29) & 3; }
+static const char *const OVM_TARGET_VALUES[] = {"Default", "30 FPS", "60 FPS", "120 FPS"};
 int dm_menu_state(void);
 enum { OVX_IDLE, OVX_BUSY, OVX_DONE, OVX_NOSAVE, OVX_FAILED };   // Export save: the button; copying; the export's name; the game has not saved yet; failed
 int dm_save_note(char *out, int cap);   // front_android.c: the outcome (OVX_*) and the last export's name, or why it failed

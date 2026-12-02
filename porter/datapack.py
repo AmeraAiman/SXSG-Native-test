@@ -24,7 +24,11 @@ ROMFS = 'RomFS'
 
 def link_or_copy(src, dst):
     dst.parent.mkdir(parents=True, exist_ok=True)
-    try: os.link(src, dst)
+    link = getattr(os, 'link', None)
+    if link is None:
+        shutil.copy2(src, dst)
+        return
+    try: link(src, dst)
     except OSError: shutil.copy2(src, dst)
 
 

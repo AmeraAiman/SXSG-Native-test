@@ -54,16 +54,30 @@ static int64_t perf_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONI
 // on again within 30 s of turning off doubles the hold (20 s to 5 min), so a scene at the edge does not swing
 #define AUTO_OFF_NS 3500000ll
 static int64_t g_gpu_mean;   // the GPU's frame time, a running mean over ~16 frames (dm_perf_frame_cost)
+static uint64_t g_game_period;   // the period the game asks for, before the adaptive step
+__attribute__((weak)) void dm_android_temps(int *soc, int *bat) { *soc = -1000; *bat = -1000; }
+__attribute__((weak)) int dm_program_index(void) { return 0; }
 static int shown_late(void);
 static int turbo_auto(int on) {
-    static int64_t since, off_at, hold = 20000000000ll; int64_t now = perf_now(); int late = shown_late();
-    if (!on) {
-        if (late < 4) return 0;
-        if (off_at && now - off_at < 30000000000ll) hold = hold * 2 > 300000000000ll ? 300000000000ll : hold * 2;
-        since = now; LOG("[perf] DM_GPU_TURBO=auto: on (%d of 64 frames late, GPU %.1f ms; held at least %.0f s)", late, g_gpu_mean / 1e6, hold / 1e9); return 1;
+    int soc = -1000, bat = -1000; dm_android_temps(&soc, &bat);
+    if (soc >= 66 || bat >= 38 || (on && g_gpu_mean > 30000000ll)) {
+        if (on) LOG("[perf] DM_GPU_TURBO=auto: off (SoC %d C, bat %d C, GPU %.1f ms thermal guard)", soc, bat, g_gpu_mean / 1e6);
+        return 0;
     }
-    if (now - since < hold || late > 0 || g_gpu_mean <= 0 || g_gpu_mean >= AUTO_OFF_NS) return 1;
-    off_at = now; LOG("[perf] DM_GPU_TURBO=auto: off (GPU %.1f ms at the highest clock)", g_gpu_mean / 1e6); return 0;
+    static int64_t since, off_at, hold = 6000000000ll; int64_t now = perf_now(); int late = shown_late();
+    int hi_rate = g_game_period > 0 && g_game_period < 12000000ll;
+    if (!on) {
+        if (soc > 58 || bat > 36) return 0;
+        int need = hi_rate
+            ? (late >= 4 || (g_gpu_mean > (int64_t)g_game_period * 72 / 100))
+            : (late >= 4 || (g_gpu_mean > 11000000ll && g_game_period > 0 && g_gpu_mean > (int64_t)g_game_period * 9 / 10));
+        if (!need) return 0;
+        if (off_at && now - off_at < 30000000000ll) hold = hold * 2 > 30000000000ll ? 30000000000ll : hold * 2;
+        since = now; LOG("[perf] DM_GPU_TURBO=auto: on (%d of 64 frames late, GPU %.1f ms, SoC %d C, bat %d C; held at least %.0f s)", late, g_gpu_mean / 1e6, soc, bat, hold / 1e9); return 1;
+    }
+    int64_t off_ns = hi_rate ? (int64_t)g_game_period * 35 / 100 : AUTO_OFF_NS;
+    if (now - since < hold || late > 0 || g_gpu_mean <= 0 || g_gpu_mean >= off_ns) return 1;
+    off_at = now; LOG("[perf] DM_GPU_TURBO=auto: off (GPU %.1f ms at the highest clock, SoC %d C)", g_gpu_mean / 1e6, soc); return 0;
 }
 // The KGSL property is device-wide and outlives the app, so the power control goes back to the governor when the app pauses or ends (front_android.c
 // on_pause, on_destroy, host_thread when the game ends itself); the next presents set it again. A device without KGSL (Mali, Xclipse) or one that refuses the ioctl is tried once and then left alone.
@@ -140,8 +154,10 @@ static void hint_threads_scan(int32_t self) {
     closedir(d);
     int32_t pick[8]; int npick = 0; pick[npick++] = self;
     if (secs > 0) {
-        long hz = sysconf(_SC_CLK_TCK); double need = 0.15 * secs * (double)(hz > 0 ? hz : 100);
-        for (int k = 0; k < 5; k++) {   // the busiest first
+        int sonic = dm_program_index() == 1;
+        long hz = sysconf(_SC_CLK_TCK); double need = (sonic ? 0.10 : 0.15) * secs * (double)(hz > 0 ? hz : 100);
+        int max_extra = sonic ? 5 : 3;
+        for (int k = 0; k < max_extra; k++) {   // Sonic uses 15 worker threads (up to 6 in ADPF); Shadow stays cool at 4
             int best = -1; uint64_t bu = 0;
             for (int i = 0; i < nc; i++) {
                 if (cur[i].tid == self) continue;
@@ -175,13 +191,16 @@ void dm_perf_replay_thread(void) {
     static int state, tries, calls;   // state: 0 not asked yet, 1 settled (pinned, not wanted or given up), 2 refused so far
     if (state == 1 || (state == 2 && ++calls % 120)) return;
     const char *e = getenv("DM_PIN_REPLAY"); if (!e || !*e || !strcmp(e, "0")) { state = 1; return; }
-    int prime = !strcmp(e, "prime"); long n = sysconf(_SC_NPROCESSORS_CONF); if (n > 32) n = 32;
+    int prime = !strcmp(e, "prime"), perf = !strcmp(e, "perf"); long n = sysconf(_SC_NPROCESSORS_CONF); if (n > 32) n = 32;
     long mhz[32] = {0}, hi = 0, lo = 0;
     for (long c = 0; c < n; c++) { char p[96]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", c); FILE *f = fopen(p, "r");
         if (f) { if (fscanf(f, "%ld", &mhz[c]) != 1) mhz[c] = 0; fclose(f); } mhz[c] /= 1000; if (mhz[c] > hi) hi = mhz[c]; if (mhz[c] && (!lo || mhz[c] < lo)) lo = mhz[c]; }
     if (!hi || hi == lo) { LOG("[perf] DM_PIN_REPLAY: the cores' clocks are unknown or all alike, not pinned"); state = 1; return; }
+    int perf_lo = perf && lo >= 3000 && hi > lo;
+    const char *kind = prime ? "prime" : perf ? "perf" : "big";
+    long shown_mhz = perf_lo ? lo : hi;
     cpu_set_t set; CPU_ZERO(&set); char l[96]; size_t o = 0;
-    for (long c = 0; c < n; c++) if (prime ? mhz[c] == hi : mhz[c] > lo) { CPU_SET(c, &set); o += snprintf(l + o, sizeof l - o, " %ld", c); }
+    for (long c = 0; c < n; c++) if (prime ? mhz[c] == hi : perf_lo ? mhz[c] == lo : mhz[c] > lo) { CPU_SET(c, &set); o += snprintf(l + o, sizeof l - o, " %ld", c); }
     if (sched_setaffinity(0, sizeof set, &set)) {
         int err = errno; tries++;
         if (state == 0) { char on[64] = "?"; FILE *f = fopen("/sys/devices/system/cpu/online", "r"); if (f) { if (fgets(on, sizeof on, f)) on[strcspn(on, "\n")] = 0; fclose(f); }
@@ -190,8 +209,8 @@ void dm_perf_replay_thread(void) {
         if (tries == 60) { LOG("[perf] DM_PIN_REPLAY: refused %d times (%s), the replay thread is left to the scheduler", tries, strerror(err)); state = 1; }
         return;
     }
-    if (tries) LOG("[perf] replay thread on CPUs%s (%s, up to %ld MHz), after %d refusals", l, prime ? "prime" : "big", hi, tries);
-    else LOG("[perf] replay thread on CPUs%s (%s, up to %ld MHz)", l, prime ? "prime" : "big", hi);
+    if (tries) LOG("[perf] replay thread on CPUs%s (%s, up to %ld MHz), after %d refusals", l, kind, shown_mhz, tries);
+    else LOG("[perf] replay thread on CPUs%s (%s, up to %ld MHz)", l, kind, shown_mhz);
     state = 1;
 }
 
@@ -201,7 +220,7 @@ static int64_t g_work_start;
 // one-vsync and two-vsync frames. DM_ADAPTIVE_FPS=0 keeps the game's own period.
 static const int64_t STEPS[] = {16666667, 25000000, 33333333};   // 60, 40, 30 fps
 static int g_step = 0; static _Atomic int g_adapt = 1; static int64_t g_work_hist[64]; static int g_nwork;
-static int64_t g_last_change, g_last_up, g_up_hold = 2000000000; static int g_ok_frames; static uint64_t g_game_period;   // the period the game asks for, before the adaptive step
+static int64_t g_last_change, g_last_up, g_up_hold = 2000000000; static int g_ok_frames;
 static int g_nshown;
 static _Atomic int g_android_game_mode, g_game_mode_performance;
 static _Atomic int g_fps_pin = -1;
@@ -266,16 +285,28 @@ void dm_perf_frame_cost(int64_t replay_ns, int64_t gpu_ns) { g_frame_cost = repl
 // to 30-45 fps with the GPU at 222-443 MHz in the same scene; that device's GPU clock moved only with its FULL performance mode or its game menu, hints or not)
 // pq: the wait for the present thread, left out of the CPU time where the GPU's time goes beside it (blocked, not CPU work); pace: the part of it that is a
 // longer step's pacing, left out of the work judged over the period (counted, every frame at 40 or 30 fps was over the game's period and signalled)
+static int g_soc_c = -1000, g_bat_c = -1000; static int64_t g_temp_ts;
 static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_t target) {
     if (H.report2) {
         AWorkDuration *d = g_wd;
         H.wd_start(d, now - w); H.wd_total(d, w); H.wd_cpu(d, w > pq ? w - pq : 0); H.wd_gpu(d, g_frame_gpu > 0 ? g_frame_gpu : 0); if (H.report2(g_hint, d)) H.report(g_hint, w);
     } else H.report(g_hint, w);
     static int over; static int64_t last;
+    if (now - g_temp_ts > 2000000000ll) { g_temp_ts = now; dm_android_temps(&g_soc_c, &g_bat_c); }
+    int sonic = dm_program_index() == 1;
+    int hi_rate = target < 12000000ll;
+    int64_t thresh = hi_rate ? target * (sonic ? 105 : 125) / 100 : target * 105 / 100;
+    int64_t cool_ns = hi_rate ? (sonic ? 750000000ll : 3000000000ll) : 500000000ll;
+    int need_over = (hi_rate && !sonic) ? 5 : 3;
+    int gpu_pct = (hi_rate && sonic) ? 65 : 70;
+    int soc_lim = sonic ? 62 : 58, bat_lim = sonic ? 37 : 36;
+    int64_t cpu_w = w > pq ? w - pq : 0;
     int64_t worst = w - pace > g_frame_gpu ? w - pace : g_frame_gpu;
-    over = worst > target * 105 / 100 ? over + 1 : 0;
-    if (H.increase && over >= 3 && now - last > 500000000ll) {
-        last = now; int r = H.increase(g_hint, true, g_frame_gpu > target * 70 / 100, "frame over its period");
+    over = worst > thresh ? over + 1 : 0;
+    bool want_cpu = cpu_w > target * 75 / 100 || g_frame_gpu <= target * 70 / 100;
+    bool want_gpu = g_frame_gpu > target * gpu_pct / 100;
+    if (H.increase && over >= need_over && now - last > cool_ns && g_soc_c < soc_lim && g_bat_c < bat_lim && (want_cpu || want_gpu)) {
+        last = now; int r = H.increase(g_hint, want_cpu, want_gpu, "frame over its period");
         static int n; if (n++ < 5) LOG("[perf] ADPF load increase signalled (work %.1f ms, GPU %.1f ms, target %.1f ms)%s", w / 1e6, g_frame_gpu / 1e6, target / 1e6, r ? " refused" : "");
     }
 }
@@ -294,7 +325,8 @@ __attribute__((weak)) double vk_refresh_ms(void) { return 0; }
 __attribute__((weak)) double dm_nvn_present_hold_ms(void) { return 0; }
 void dm_perf_present(double iv_ms) {
     if (iv_ms == 0) return;
-    double r = vk_refresh_ms(), hold = dm_nvn_present_hold_ms(), per = STEPS[g_step] / 1e6, lim = (hold > per ? hold : per) * 1.5 + r / 4;
+    double per = (g_step == 0 && g_game_period > 0 && (int64_t)g_game_period < STEPS[0]) ? g_game_period / 1e6 : STEPS[g_step] / 1e6;
+    double r = vk_refresh_ms(), hold = dm_nvn_present_hold_ms(), lim = (hold > per ? hold : per) * 1.5 + r / 4;
     g_late[g_nshown++ % 64] = iv_ms < 0 || iv_ms > lim;
 }
 static int shown_late(void) {   // of the last 64 frames on screen, how many missed the display; -1 without readings (a device that gives no present times)
@@ -362,13 +394,32 @@ void dm_perf_frame(double period) {
     g_prev_present = t;
     static unsigned frames; if (frames++ % 300 == 0) hint_threads_scan((int32_t)gettid());
     if (!g_hint) return;
-    if (p != g_hint_target && H.update) { H.update(g_hint, p); g_hint_target = p; }
+    if (t - g_temp_ts > 2000000000ll) { g_temp_ts = t; dm_android_temps(&g_soc_c, &g_bat_c); }
+    static int thermal_lvl;
+    int64_t hint_p = p;
+    if (p < 12000000ll) {
+        if (g_soc_c >= 65 || g_bat_c >= 39) thermal_lvl = 2;
+        else if (thermal_lvl == 2 && g_soc_c > -100 && g_soc_c < 61 && g_bat_c < 37) thermal_lvl = 1;
+        else if (thermal_lvl == 0 && (g_soc_c >= 58 || g_bat_c >= 37)) thermal_lvl = 1;
+        else if (thermal_lvl == 1 && g_soc_c > -100 && g_soc_c < 54 && g_bat_c < 35) thermal_lvl = 0;
+        if (thermal_lvl == 2) hint_p = p * 132 / 100;
+        else if (thermal_lvl == 1) hint_p = p * 115 / 100;
+    } else thermal_lvl = 0;
+    if (hint_p != g_hint_target && H.update) { H.update(g_hint, hint_p); g_hint_target = hint_p; }
 }
 
-// The window's frame rate: the game's rate, so the display can pick a mode it divides (60 / 120 Hz rather than 144 Hz for a 60 fps game).
+// This is game content with a controllable frame rate, not fixed-rate video. DEFAULT
+// lets Android choose a matching mode or pace the game to another supported rate.
 void dm_perf_window(ANativeWindow *w, double fps) {
     if (!w || fps <= 0) return;
-    int r = ANativeWindow_setFrameRate(w, (float)fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+    int r;
+    if (fps > 60 && __builtin_available(android 31, *)) {
+        r = ANativeWindow_setFrameRateWithChangeStrategy(
+            w, (float)fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+            ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS);
+    } else {
+        r = ANativeWindow_setFrameRate(w, (float)fps, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT);
+    }
     LOG("[perf] window frame rate %.0f fps%s", fps, r ? " refused" : "");
 }
 

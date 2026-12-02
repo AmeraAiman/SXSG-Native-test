@@ -73,9 +73,12 @@ static int pcache_driver_header(const void *data,size_t bytes) {
         pcache_u32(p+8)==V.props.vendorID && pcache_u32(p+12)==V.props.deviceID && !memcmp(p+16,V.props.pipelineCacheUUID,VK_UUID_SIZE);
 }
 static void pcache_path(void) {
+    int dm_program_index(void);
     const char *root=getenv("DM_ROOT");g_pcache_path[0]=0;
     if (!root || !*root) return;
-    int n=snprintf(g_pcache_path,sizeof g_pcache_path,"%s/vk_pipeline_cache.bin",root);
+    int pi=dm_program_index();
+    int n=pi>0 ? snprintf(g_pcache_path,sizeof g_pcache_path,"%s/vk_pipeline_cache_p%d.bin",root,pi)
+               : snprintf(g_pcache_path,sizeof g_pcache_path,"%s/vk_pipeline_cache.bin",root);
     if (n<0 || (size_t)n>=sizeof g_pcache_path) g_pcache_path[0]=0;
 }
 static size_t pcache_load(void) {

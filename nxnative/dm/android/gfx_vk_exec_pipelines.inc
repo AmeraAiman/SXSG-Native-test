@@ -16,8 +16,16 @@ static void bind_program(const p_bind_program *bp) {
     // its vertex and fragment shaders in programs of their own (NEO, AI: THE SOMNIUM FILES) binds them one after the other and draws with both.
     // prog_key's index is the position in the program's shader array (as the game passed them to SetShaders), not the stage: the stage is the bundle's.
     int vk_shader_stage(uint64_t key);
-    uint32_t mask = bp->stages ? (uint32_t)bp->stages & 0x3f : 0x3f;
-    for (int st = 0; st < 6; st++) if (mask >> st & 1) S.sh[st] = NULL;
+    uint32_t mask = (uint32_t)bp->stages & 0x3f;
+    if (!mask && bp->prog) {
+        for (unsigned i = 0; i < 6; i++) {
+            uint8_t k[8]; if (!prog_key(bp->prog, i, k)) break;
+            uint64_t kk = key64(k); int st = kk ? vk_shader_stage(kk) : -1;
+            if (st >= 0 && st < 6) mask |= (1u << st);
+        }
+    }
+    if (!mask) mask = 0x3f;
+    for (int st = 0; st < 6; st++) if (mask >> st & 1) { if (S.sh[st]) g_pipe_gen++; S.sh[st] = NULL; }
     S.prog = bp->prog;
     if (S.prog) for (unsigned i = 0; i < 6; i++) {
         uint8_t k[8]; if (!prog_key(S.prog, i, k)) break;
@@ -26,7 +34,8 @@ static void bind_program(const p_bind_program *bp) {
             static uint64_t seen[256]; static int nseen; int known = 0; for (int j = 0; j < nseen; j++) if (seen[j] == kk) { known = 1; break; }
             if (!known && nseen < 256) { seen[nseen++] = kk; void vk_shader_missing(uint64_t key); vk_shader_missing(kk); shader_dump(S.prog, i, kk); } }
         if (st < 0 || st > 5 || !(mask >> st & 1)) continue;
-        S.sh[st] = vk_shader(kk, st);
+        vkshader_t *sh = vk_shader(kk, st);
+        if (S.sh[st] != sh) { S.sh[st] = sh; g_pipe_gen++; }
     }
     S.prog_ok = S.sh[0] || S.sh[5];   // a vertex-only program draws depth only (prepare_draw)
 }
@@ -143,7 +152,7 @@ static void *prewarm_thread(void *arg) {
         pthread_mutex_lock(&g_pipe_mu); int have = nvn_hm_get(&g_pipes, k) != NULL; pthread_mutex_unlock(&g_pipe_mu);
         if (have) continue;
         vkshader_t *stg[3] = {0}; int ok = 1;
-        for (int s = 0; s < 3; s++) if (k->key[s] && !(s == 1 && k->raster_discard)) { stg[s] = vk_shader(k->key[s], s); if (!stg[s]) ok = 0; }
+        for (int s = 0; s < 3; s++) if (k->key[s] && !(s == 1 && k->raster_discard)) { stg[s] = vk_shader_quiet(k->key[s], s); if (!stg[s]) ok = 0; }
         if (!ok || !stg[0]) continue;
         VkDescriptorSetLayout dsl[5] = {0}; int nsets = 0;
         for (int s = 0; s < 3; s++) if (stg[s]) { dsl[stg[s]->set] = stg[s]->dsl; if (stg[s]->set + 1 > nsets) nsets = stg[s]->set + 1; }
@@ -157,8 +166,12 @@ static void *prewarm_thread(void *arg) {
     return NULL;
 }
 static void prewarm_start(void) {
+    int dm_program_index(void);
     const char *root = getenv("DM_ROOT"); if (!root) return;
-    char path[1024]; snprintf(path, sizeof path, "%s/vk_pipelines.bin", root);
+    int pi = dm_program_index();
+    char path[1024];
+    if (pi > 0) snprintf(path, sizeof path, "%s/vk_pipelines_p%d.bin", root, pi);
+    else snprintf(path, sizeof path, "%s/vk_pipelines.bin", root);
     uint32_t hdr[2] = {PIPE_MAGIC, (uint32_t)sizeof(pkey)}, fh[2] = {0};
     FILE *f = fopen(path, "rb");
     if (f && fread(fh, sizeof fh, 1, f) == 1 && fh[0] == hdr[0] && fh[1] == hdr[1]) {

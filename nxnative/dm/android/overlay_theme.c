@@ -7,18 +7,51 @@
 #include "pixel_font_latin1.h"
 #include <android/asset_manager.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <zlib.h>
 
 __attribute__((weak)) AAssetManager *dm_front_assets(void) { return NULL; }
+__attribute__((weak)) int dm_program_index(void) { return 0; }
 
-static uint8_t *asset(const char *name, size_t *n) {   // the whole asset, NUL-terminated (malloc), NULL when the APK has none
-    AAssetManager *am = dm_front_assets(); AAsset *a = am ? AAssetManager_open(am, name, AASSET_MODE_BUFFER) : NULL;
+static uint8_t *asset(const char *name, size_t *n) {   // disk paths first, then APK assets
+    const char *paths[] = {
+        "/sdcard/Android/data/org.nx2a.t01005ea01c0fc000/files",
+        "/data/user/0/org.nx2a.t01005ea01c0fc000/files",
+        getenv("DM_ROOT")
+    };
+    for (size_t p = 0; p < sizeof(paths)/sizeof(paths[0]); p++) {
+        if (!paths[p] || !*paths[p]) continue;
+        char path[1024];
+        snprintf(path, sizeof path, "%s/%s", paths[p], name);
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long len = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            if (len > 0) {
+                uint8_t *b = malloc((size_t)len + 1);
+                if (b && fread(b, 1, (size_t)len, f) == (size_t)len) {
+                    b[len] = 0;
+                    if (n) *n = (size_t)len;
+                    fclose(f);
+                    return b;
+                }
+                free(b);
+            }
+            fclose(f);
+        }
+    }
+    AAssetManager *am = dm_front_assets();
+    AAsset *a = am ? AAssetManager_open(am, name, AASSET_MODE_BUFFER) : NULL;
     if (!a) return NULL;
-    off_t len = AAsset_getLength(a); uint8_t *b = malloc((size_t)len + 1);
+    off_t len = AAsset_getLength(a);
+    uint8_t *b = malloc((size_t)len + 1);
     if (b && AAsset_read(a, b, (size_t)len) != len) { free(b); b = NULL; }
-    AAsset_close(a); if (b) { b[len] = 0; *n = (size_t)len; }
+    AAsset_close(a);
+    if (b) { b[len] = 0; if (n) *n = (size_t)len; }
     return b;
 }
 
@@ -73,47 +106,189 @@ static int ctl_index(const char *name) {   // theme.tsv's name of a control (ove
 }
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
-static ov_theme g_th[2]; static int g_tried[2];
+static ov_theme g_th[2][2][2];
+static int g_tried[2][2][2];
+
+__attribute__((weak)) int dm_overlay_scheme(void) { return 0; }
+
+// SXSG's 1.0.0 reflection tables place SystemData.controls at 0x54 and
+// OptionControlsData.gamepadStyleKind at byte 1. TSYS 0x10c is 0xb38 bytes;
+// InputStyleKind is Default=0, Style2=1, Custom=2. The live save is the
+// transactional DM_SAVE.work tree while the game is running, so prefer it.
+static pthread_mutex_t g_style_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_saved_style;
+static int64_t g_style_poll_ns;
+
+static int read_saved_gamepad_style(void) {
+    const char *save = getenv("DM_SAVE");
+    if (!save || !*save) return -1;
+    char paths[2][1024];
+    snprintf(paths[0], sizeof paths[0], "%s.work/systemdata", save);
+    snprintf(paths[1], sizeof paths[1], "%s/systemdata", save);
+    for (int i = 0; i < 2; i++) {
+        FILE *f = fopen(paths[i], "rb");
+        if (!f) continue;
+        int ok = !fseek(f, 0, SEEK_END) && ftell(f) == 0xb38 && !fseek(f, 0, SEEK_SET);
+        uint8_t header[8], style = 0xff;
+        if (ok) ok = fread(header, 1, sizeof header, f) == sizeof header &&
+                     !memcmp(header, "TSYS", 4) && header[4] == 0x0c &&
+                     header[5] == 0x01 && header[6] == 0 && header[7] == 0 &&
+                     !fseek(f, 0x55, SEEK_SET) && fread(&style, 1, 1, f) == 1 && style <= 2;
+        fclose(f);
+        if (ok) return style;
+    }
+    return -1;
+}
+
+static int saved_gamepad_style(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return g_saved_style;
+    int64_t now = (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+    pthread_mutex_lock(&g_style_mu);
+    if (now - g_style_poll_ns >= 100000000) {
+        int style = read_saved_gamepad_style();
+        if (style >= 0 && style != g_saved_style) {
+            g_saved_style = style;
+            LOG("[overlay] Auto gamepad style follows SystemData InputStyleKind=%d", style);
+        }
+        g_style_poll_ns = now;
+    }
+    int style = g_saved_style;
+    pthread_mutex_unlock(&g_style_mu);
+    return style;
+}
+
+int dm_overlay_legacy_controls(void) {
+    int s = dm_overlay_scheme(); // 0 = Auto, 1 = Standard, 2 = Classic
+    if (s == 2) return 1;
+    if (s == 1) return 0;
+    return saved_gamepad_style() == 1; // Style2 is the game's Legacy/Classic controls; Default/Custom use Standard.
+}
+static int get_active_scheme(int is_sonic) { (void)is_sonic; return dm_overlay_legacy_controls(); }
+static int active_game_is_sonic(void) {
+    const char *prog = getenv("DM_PROGRAM_ID");
+    const char *romfs = getenv("DM_ROMFS");
+    if ((prog && strstr(prog, "1c0fc001")) || (romfs && strstr(romfs, "program1"))) return 1;
+    return dm_program_index() == 1;
+}
+int dm_overlay_theme_key(void) {
+    int sonic = active_game_is_sonic();
+    int classic = get_active_scheme(sonic);
+    return (sonic << 1) | classic;
+}
+
 const ov_theme *dm_overlay_theme(int layout) {
     static const char *const LAYOUT[2] = {"tablet", "phone"};
     if (layout < 0 || layout > 1) return NULL;
+
+    int is_sonic = active_game_is_sonic();
+    int is_classic = get_active_scheme(is_sonic);
+    const char *game_str = is_sonic ? "sonic" : "shadow";
+    const char *scheme_str = is_classic ? "classic" : "standard";
+
     pthread_mutex_lock(&g_mu);
-    ov_theme *t = &g_th[layout];
-    if (!g_tried[layout]) {
-        g_tried[layout] = 1;
-        size_t n = 0; char *tsv = (char *)asset("overlay/theme.tsv", &n), png[64] = "";
-        if (!tsv) { LOG("[overlay] the APK has no gamepad theme (assets/overlay/theme.tsv): the gamepad is drawn without one"); pthread_mutex_unlock(&g_mu); return NULL; }
+    ov_theme *t = &g_th[is_sonic][is_classic][layout];
+    if (!g_tried[is_sonic][is_classic][layout]) {
+        g_tried[is_sonic][is_classic][layout] = 1;
+        size_t n = 0;
+        char tsv_name[128];
+        snprintf(tsv_name, sizeof tsv_name, "overlay/%s_%s_theme.tsv", game_str, scheme_str);
+        char *tsv = (char *)asset(tsv_name, &n);
+        if (!tsv) {
+            snprintf(tsv_name, sizeof tsv_name, "overlay/%s_theme.tsv", game_str);
+            tsv = (char *)asset(tsv_name, &n);
+        }
+        if (!tsv) {
+            tsv = (char *)asset("overlay/theme.tsv", &n);
+        }
+        if (!tsv) {
+            LOG("[overlay] the APK has no gamepad theme (%s or assets/overlay/theme.tsv): the gamepad is drawn without one", tsv_name);
+            pthread_mutex_unlock(&g_mu);
+            return NULL;
+        }
         int cap = 0, bad = 0; t->alpha = 1;
         for (char *line = strtok(tsv, "\n"); line; line = strtok(NULL, "\n")) {
             char lay[16], ctl[16], dir[16], st[16]; float f[6]; int dw, dh;
+            char png[64] = "";
             if (line[0] == '#') continue;
             if (sscanf(line, "alpha\t%f", &f[0]) == 1) t->alpha = f[0];
             else if (sscanf(line, "layout\t%15s\t%d\t%d\t%63s\t%f\t%f", lay, &dw, &dh, png, &f[0], &f[1]) == 6) {
-                if (strcmp(lay, LAYOUT[layout])) { png[0] = 0; continue; }
+                if (strcmp(lay, LAYOUT[layout])) { continue; }
                 t->dh = (float)dh; t->scale = f[0]; t->travel = f[1];
-                char nm[80]; snprintf(nm, sizeof nm, "overlay/%s", png); size_t pn;
-                uint8_t *pf = asset(nm, &pn); t->px = pf ? png_rgba(pf, pn, &t->w, &t->h) : NULL; free(pf);
-                if (!t->px) { LOG("[RED] [overlay] the gamepad theme's %s is missing or not an 8-bit RGBA / palette PNG: the gamepad is drawn without a theme", nm); bad = 1; break; }
+                char nm[128];
+                size_t pn = 0;
+                uint8_t *pf = NULL;
+                // Try scheme-specific layout image first: e.g. overlay/sonic_standard_phone.png
+                snprintf(nm, sizeof nm, "overlay/%s_%s_%s", game_str, scheme_str, png);
+                pf = asset(nm, &pn);
+                if (!pf) {
+                    snprintf(nm, sizeof nm, "overlay/%s_%s", game_str, png);
+                    pf = asset(nm, &pn);
+                }
+                if (!pf) {
+                    snprintf(nm, sizeof nm, "overlay/%s", png);
+                    pf = asset(nm, &pn);
+                }
+                t->px = pf ? png_rgba(pf, pn, &t->w, &t->h) : NULL;
+                free(pf);
+                if (!t->px) {
+                    LOG("[RED] [overlay] the gamepad theme's %s is missing or not an 8-bit RGBA / palette PNG: drawn without a theme", nm);
+                    bad = 1;
+                    break;
+                }
             } else if (sscanf(line, "sprite\t%15s\t%15s\t%15s\t%15s\t%f\t%f\t%f\t%f\t%f\t%f", lay, ctl, dir, st, &f[0], &f[1], &f[2], &f[3], &f[4], &f[5]) == 10) {
                 if (strcmp(lay, LAYOUT[layout])) continue;
                 int c = ctl_index(ctl), s = !strcmp(st, "idle") ? OVT_IDLE : !strcmp(st, "held") ? OVT_HELD : !strcmp(st, "knob") ? OVT_KNOB : !strcmp(st, "decor") ? OVT_DECOR : -1;
                 int d = !strcmp(dir, "right") ? 0 : !strcmp(dir, "left") ? 1 : !strcmp(dir, "down") ? 2 : !strcmp(dir, "up") ? 3 : -1;
-                if (c < 0 || s < 0) { LOG("[RED] [overlay] gamepad theme: a sprite of an unknown control or state (%s %s): left out", ctl, st); continue; }
+                if (c < 0 || s < 0) {
+                    LOG("[RED] [overlay] gamepad theme: unknown control or state (%s %s)", ctl, st);
+                    continue;
+                }
                 if (t->n == cap) { cap = cap ? 2 * cap : 64; t->sp = realloc(t->sp, (size_t)cap * sizeof *t->sp); }
                 t->sp[t->n++] = (ov_tsprite){c, d, s, f[0], f[1], f[2], f[3], f[4], f[5]};
             }
         }
         free(tsv);
         if (bad || !t->px || !t->n || t->dh <= 0 || t->scale <= 0) {
-            if (!bad) LOG("[RED] [overlay] the gamepad theme has no %s layout: the gamepad is drawn without a theme", LAYOUT[layout]);
             free(t->px); free(t->sp); memset(t, 0, sizeof *t);
-        } else { t->layout = layout; LOG("[overlay] gamepad theme, %s layout: %d sprites, atlas %dx%d", LAYOUT[layout], t->n, t->w, t->h); }
+        } else {
+            t->layout = layout;
+            LOG("[overlay] gamepad theme (%s %s), %s layout: %d sprites, atlas %dx%d",
+                is_sonic ? "Sonic" : "Shadow", is_classic ? "Classic" : "Standard", LAYOUT[layout], t->n, t->w, t->h);
+        }
     }
     pthread_mutex_unlock(&g_mu);
     return t->n ? t : NULL;
 }
+
+void dm_overlay_theme_reload(const ov_theme *t) {
+    if (!t) return;
+    pthread_mutex_lock(&g_mu);
+    for (int s = 0; s < 2; s++) for (int c = 0; c < 2; c++) for (int i = 0; i < 2; i++) {
+        if (t == &g_th[s][c][i]) {
+            free(g_th[s][c][i].px); free(g_th[s][c][i].sp);
+            memset(&g_th[s][c][i], 0, sizeof(ov_theme)); g_tried[s][c][i] = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
 void dm_overlay_theme_done(const ov_theme *t) {
     pthread_mutex_lock(&g_mu);
-    for (int i = 0; i < 2; i++) if (t == &g_th[i]) { free(g_th[i].px); g_th[i].px = NULL; }
+    for (int s = 0; s < 2; s++) {
+        for (int c = 0; c < 2; c++) {
+            for (int i = 0; i < 2; i++) {
+                if (!t || t == &g_th[s][c][i]) {
+                    free(g_th[s][c][i].px);
+                    g_th[s][c][i].px = NULL;
+                    if (!t) {
+                        free(g_th[s][c][i].sp);
+                        memset(&g_th[s][c][i], 0, sizeof(ov_theme));
+                        g_tried[s][c][i] = 0;
+                    }
+                }
+            }
+        }
+    }
     pthread_mutex_unlock(&g_mu);
 }

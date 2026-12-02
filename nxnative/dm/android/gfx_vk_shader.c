@@ -254,6 +254,7 @@ static VkDescriptorSetLayout shader_layout(const VkDescriptorSetLayoutBinding *b
 }
 static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet);
 vkshader_t *vk_shader(uint64_t key, int stage) { return vk_shader_q(key, stage, 0); }
+vkshader_t *vk_shader_quiet(uint64_t key, int stage) { return vk_shader_q(key, stage, 1); }
 // A geometry shader's input primitive is fixed when it is translated, and Maxwell's shader header doesn't give it: shader_vk.py translates each geometry shader for
 // triangles under its own key and for the other four kinds under derived keys. Read as triangles, the points Xenoblade Chronicles 3's particle updates draw were taken
 // three at a time (Vulkan leaves a mismatch undefined), and the particles' records came out wrong: no husk particles, send-off particles or item orbs
@@ -273,6 +274,139 @@ vkshader_t *vk_shader_gs_topo(vkshader_t *gs, VkPrimitiveTopology topo) {
     v->xfb = gs->xfb; memcpy(v->xfb_stride, gs->xfb_stride, sizeof v->xfb_stride);
     return v;
 }
+// Sonic X Shadow Generations: tiled_deferred_rendering.ncs (0ac18878bfffc3ea, b8615fe92535c6fa) splits skin/foliage diffuse lighting
+// into a separate HDR buffer and schedules two 34-tap RGBA16F fullscreen blur passes (ssss_blur.ps, ~15 ms/frame on Adreno).
+// Disabling ONLY the indirect-draw tile mark (first SSSS branch) and switching the final diffuse split branch (last SSSS branch)
+// to its else path makes compute write diffuse+specular directly into main HDR while preserving non-metallic material setup.
+int g_vk_sxs_ssss_patched;
+static void spv_shadow_fast_ssss(uint32_t *w, uint32_t nw, uint64_t key) {
+    if ((DM_GAME_PROGRAM_ID & ~0xfffull) != 0x01005EA01C0FC000ull) return;
+    if (key != 0x0ac18878bfffc3eaull && key != 0xb8615fe92535c6faull) return;
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("DM_SXS_FAST_SSSS"); on = !(e && !strcmp(e, "0")); }
+    if (!on || nw < 6 || !w[3] || w[3] > (1u << 20)) return;
+    uint32_t bound = w[3];
+    uint8_t *tag = calloc(bound, 1);
+    if (!tag) return;
+    uint32_t bool_ty = 0, false_id = 0, fn = 0;
+    for (uint32_t i = 5; i < nw;) {
+        uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (!n || i + n > nw) { free(tag); return; }
+        if (op == 54) { fn = i; break; }
+        if (op == 20 && n == 2) bool_ty = w[i + 1];
+        else if (op == 21 && n == 4 && w[i + 2] == 32 && w[i + 1] < bound) tag[w[i + 1]] |= 1;
+        else if (op == 42 && n == 3 && w[i + 1] == bool_ty) false_id = w[i + 2];
+        else if (op == 43 && n == 4 && w[i + 1] < bound && (tag[w[i + 1]] & 1) && w[i + 2] < bound) {
+            if (w[i + 3] == 7) tag[w[i + 2]] |= 2;
+            else if (w[i + 3] == 3) tag[w[i + 2]] |= 4;
+        }
+        i += n;
+    }
+    if (!fn || !bool_ty || !false_id) { free(tag); return; }
+    uint32_t bool_var = 0, prev_merge = 0;
+    struct { uint32_t pos, t_lbl, f_lbl, m_lbl; } br[16]; int nb = 0;
+    for (uint32_t i = fn; i < nw;) {
+        uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (!n || i + n > nw) break;
+        if (op == 199 && n == 5 && w[i + 2] < bound && w[i + 3] < bound && w[i + 4] < bound && ((tag[w[i + 3]] & 2) || (tag[w[i + 4]] & 2))) {
+            tag[w[i + 2]] |= 8;
+        } else if (op == 62 && n >= 3 && w[i + 1] < bound && w[i + 2] < bound) {
+            if (tag[w[i + 2]] & 8) tag[w[i + 1]] |= 16;
+            if ((tag[w[i + 2]] & 64) && !bool_var) bool_var = w[i + 1];
+        } else if (op == 61 && n >= 4 && w[i + 2] < bound && w[i + 3] < bound) {
+            if (tag[w[i + 3]] & 16) tag[w[i + 2]] |= 32;
+            if (bool_var && w[i + 3] == bool_var) tag[w[i + 2]] |= 128;
+        } else if (op == 170 && n == 5 && w[i + 2] < bound && w[i + 3] < bound && w[i + 4] < bound &&
+                   (((tag[w[i + 3]] & 32) && (tag[w[i + 4]] & 4)) || ((tag[w[i + 4]] & 32) && (tag[w[i + 3]] & 4)))) {
+            tag[w[i + 2]] |= 64;
+        }
+        if (op == 247 && n >= 3) {
+            prev_merge = w[i + 1];
+        } else if (op == 250 && n >= 4) {
+            if (w[i + 1] < bound && (tag[w[i + 1]] & 128) && nb < 16) {
+                br[nb].pos = i; br[nb].t_lbl = w[i + 2]; br[nb].f_lbl = w[i + 3]; br[nb].m_lbl = prev_merge; nb++;
+            }
+            prev_merge = 0;
+        } else {
+            prev_merge = 0;
+        }
+        i += n;
+    }
+    free(tag);
+    if (nb >= 2 && br[nb - 1].m_lbl && br[nb - 1].t_lbl != br[nb - 1].m_lbl && br[nb - 1].f_lbl != br[nb - 1].m_lbl) {
+        w[br[0].pos + 1] = false_id;
+        w[br[nb - 1].pos + 1] = false_id;
+        __atomic_add_fetch(&g_vk_sxs_ssss_patched, 1, __ATOMIC_RELAXED);
+        VKLOG("Shadow fast SSSS: direct-combine patched compute shader %016llx (2 branches)", (unsigned long long)key);
+    } else {
+        VKLOG("[RED] Shadow fast SSSS: unexpected pattern in %016llx (nb=%d, false=%u)", (unsigned long long)key, nb, false_id);
+    }
+}
+
+// Sonic X Shadow Generations: the 6 ~1 MB HBAO+SSS shaders (258-261 depth samples per 960x540 px) start with a depth-cutoff
+// early return that outputs vec4(1, 1, 1, 1). Forcing that first OpBranchConditional + its 4 OpSelect guards to true lets the
+// driver's compiler fold the 54k-line shader into ~584 bytes (saves 133M+ texture fetches/frame).
+static uint32_t *spv_shadow_fast_ao(uint32_t *w, uint32_t *nw_io, uint64_t key) {
+    uint32_t nw = *nw_io;
+    if ((DM_GAME_PROGRAM_ID & ~0xfffull) != 0x01005EA01C0FC000ull) return w;
+    if (key != 0x04a06bd9a3eb9513ull && key != 0x2eabf2d9e1d0b58full &&
+        key != 0x6b94643677044033ull && key != 0x090c64d6295296b3ull &&
+        key != 0x80c1a3cc3b265b3dull && key != 0xbebf81ee4e183ac3ull) return w;
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("DM_SXS_FAST_AO"); on = !(e && !strcmp(e, "0")); }
+    if (!on || nw < 6 || !w[3] || w[3] > (1u << 20)) return w;
+    uint32_t bool_ty = 0, true_id = 0, fn = 0;
+    for (uint32_t i = 5; i < nw;) {
+        uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (!n || i + n > nw) return w;
+        if (op == 54) { fn = i; break; }
+        if (op == 20 && n == 2) bool_ty = w[i + 1];
+        else if (op == 41 && n == 3 && w[i + 1] == bool_ty) true_id = w[i + 2];
+        i += n;
+    }
+    if (!fn || !bool_ty) return w;
+    uint32_t bc_pos = 0, true_lbl = 0, sel_pos[4] = {0}; int nsel = 0, in_true = 0, hit_ret = 0;
+    for (uint32_t i = fn; i < nw;) {
+        uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (!n || i + n > nw) break;
+        if (!bc_pos && op == 250 && n >= 4) {
+            bc_pos = i; true_lbl = w[i + 2];
+        } else if (bc_pos && !in_true && op == 248 && n >= 2 && w[i + 1] == true_lbl) {
+            in_true = 1;
+        } else if (in_true) {
+            if (op == 169 && n == 6) {
+                if (nsel >= 4) break;
+                sel_pos[nsel++] = i;
+            } else if (op == 253) {
+                hit_ret = 1; break;
+            } else if (op == 248 || op == 249 || op == 250) {
+                break;
+            }
+        }
+        i += n;
+    }
+    if (!bc_pos || nsel != 4 || !hit_ret) {
+        VKLOG("[RED] Shadow fast AO: unexpected pattern in %016llx (bc=%u, nsel=%d, ret=%d)", (unsigned long long)key, bc_pos, nsel, hit_ret);
+        return w;
+    }
+    if (!true_id) {
+        uint32_t bound = w[3];
+        uint32_t *o = malloc(((size_t)nw + 3) * 4);
+        if (!o) return w;
+        memcpy(o, w, (size_t)fn * 4);
+        o[3] = bound + 1;
+        o[fn] = 3u << 16 | 41; o[fn + 1] = bool_ty; o[fn + 2] = bound;   // OpConstantTrue
+        memcpy(&o[fn + 3], &w[fn], (size_t)(nw - fn) * 4);
+        free(w); w = o; nw += 3; true_id = bound;
+        bc_pos += 3; for (int k = 0; k < 4; k++) sel_pos[k] += 3;
+    }
+    w[bc_pos + 1] = true_id;
+    for (int k = 0; k < 4; k++) w[sel_pos[k] + 3] = true_id;
+    *nw_io = nw;
+    VKLOG("Shadow fast AO: early-return patched HBAO shader %016llx (%u B->fast)", (unsigned long long)key, nw * 4);
+    return w;
+}
+
 static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     bundle_auto();
     struct { uint64_t key; uint64_t stage; } hk = {key, (uint64_t)stage};
@@ -349,6 +483,8 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
           else if (op == 12 && n >= 5 && glsl && w[i + 3] == glsl) { uint32_t *x = &w[i + 4];   // OpExtInst: FMin 37 → NMin 79, FMax 40 → NMax 80, FClamp 43 → NClamp 81
               if (*x == 37) *x = 79; else if (*x == 40) *x = 80; else if (*x == 43) *x = 81; }
           i += n; } }
+    if (stage == 5) spv_shadow_fast_ssss(w, nw, key);
+    if (stage == 1) w = spv_shadow_fast_ao(w, &nw, key);
     spv_io_locs(w, nw, &s->in_locs, &s->out_locs);
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, (size_t)nw * 4, w};
     VkResult vr = vkCreateShaderModule(V.dev, &ci, NULL, &s->mod); s->spv = w; s->nspv = nw;

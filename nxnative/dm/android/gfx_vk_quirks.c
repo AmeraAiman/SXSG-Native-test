@@ -24,6 +24,10 @@ static const struct {
 };
 _Static_assert(sizeof ROWS / sizeof *ROWS == VQ_COUNT, "one row a quirk");
 
+int vk_is_mali(void) {
+    return g_vk_gpu.vendor == VENDOR_ARM || g_vk_gpu.driver == VK_DRIVER_ID_ARM_PROPRIETARY || g_vk_gpu.driver == VK_DRIVER_ID_MESA_PANVK;
+}
+
 const char *vk_driver_kind(void) {
     switch (g_vk_gpu.driver) {
     case VK_DRIVER_ID_QUALCOMM_PROPRIETARY: return "qualcomm";
@@ -32,7 +36,10 @@ const char *vk_driver_kind(void) {
     case VK_DRIVER_ID_MESA_PANVK: return "panvk";
     case VK_DRIVER_ID_SAMSUNG_PROPRIETARY: return "xclipse";
     case VK_DRIVER_ID_IMAGINATION_PROPRIETARY: return "powervr";
-    default: return g_vk_gpu.vendor == VENDOR_QUALCOMM ? "adreno (driver not named)" : "unknown";
+    default:
+        if (g_vk_gpu.vendor == VENDOR_QUALCOMM) return "adreno (driver not named)";
+        if (g_vk_gpu.vendor == VENDOR_ARM) return "mali";
+        return "unknown";
     }
 }
 

@@ -10,9 +10,12 @@ def _parser():
     p = sub.add_parser('profiles', help='list the games the tool can port'); p.add_argument('--all', action='store_true', help='also the iOS profiles not ported to Android'); p.add_argument('--json', action='store_true')
     i = sub.add_parser('inspect', help='what a game folder holds and whether it can be ported'); i.add_argument('folder'); i.add_argument('--json', action='store_true')
     i.add_argument('-k', '--keys', help='prod.keys (default: the configured one): reads the title ID of a dump with no [title ID] in its name')
+    i.add_argument('--program-index', type=int, choices=(0, 1), default=0, help='program within a multi-program game (0: main game, 1: companion game)')
     po = sub.add_parser('port', help='make the APK and the data pack (and install them)')
     po.add_argument('folder', help='the game\'s folder: its base game NSP / XCI / NSZ / XCZ, updates and DLC')
     po.add_argument('-k', '--keys', help='prod.keys (default: the configured one)')
+    po.add_argument('--program-index', type=int, choices=(0, 1), default=0, help='program within a multi-program game (0: main game, 1: companion game)')
+    po.add_argument('--companion-folder', help='already ported Program 1 data pack to bundle into this APK and data pack')
     po.add_argument('-o', '--out', help='folder for the APK and the data pack (default: the game folder)')
     po.add_argument('-p', '--version', default='', help='version to pack, v<N> (default: the newest in the folder)')
     po.add_argument('-l', '--language', default='', help='game language, a code or a name (default: English)')
@@ -124,7 +127,7 @@ def cmd_inspect(a):
     from porter.upstream import BuildError
     try:
         with contextlib.redirect_stdout(sys.stderr if a.json else sys.stdout):
-            info = pipeline.inspect(a.folder, a.keys)   # keep JSON stdout one document for the GUI
+            info = pipeline.inspect(a.folder, a.keys, a.program_index)   # keep JSON stdout one document for the GUI
     except BuildError as e:
         if a.json: _print_json({'error': str(e)})
         else: print(e, file=sys.stderr)

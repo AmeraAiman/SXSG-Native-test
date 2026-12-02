@@ -2,6 +2,7 @@
 /tools/
 # Scratch work and probe outputs (some are made from game files)
 /work/
+/.work/
 /build/
 
 # Android build outputs

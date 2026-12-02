@@ -55,6 +55,8 @@ class Options:
     keys: Path = None                  # prod.keys
     out: Path = None                   # where the APK and the data pack go (default: the game folder)
     version: str = ''                  # v<N> to pack (default: the newest in the folder)
+    program_index: int = 0              # the selected program in a multi-program NSP (0: main, 1: companion)
+    companion_folder: Path = None       # existing Program 1 pack bundled under program1/
     language: str = ''                 # a code or a name (default: English)
     app_name: str = ''                 # the launcher label (default: the game's name in its control data)
     install: bool = False              # install on the device after packing
@@ -87,7 +89,7 @@ class Options:
         for f in dataclasses.fields(cls):
             if f.name in over or not hasattr(a, f.name): continue
             v = getattr(a, f.name)
-            if f.name in ('folder', 'keys', 'out', 'firmware') and v is not None: v = Path(v)   # the others stay as given: --vulkan-driver also takes "system"
+            if f.name in ('folder', 'keys', 'out', 'firmware', 'companion_folder') and v is not None: v = Path(v)   # the others stay as given: --vulkan-driver also takes "system"
             kw[f.name] = v
         return cls(**{**kw, **over})
 
@@ -193,10 +195,10 @@ def lost_patches(builds, exefs, mods, table=None):
     return out
 
 
-def inspect(folder, keys=None):
+def inspect(folder, keys=None, program_index=0):
     """What a game folder holds, without extracting anything: the GUI's game card and `porter inspect`. keys: prod.keys (default: the configured one), which reads the title ID
     of a dump with neither a ticket nor a [title ID] tag (an untagged cartridge dump) from its NCA headers"""
-    app, fam = nsp.scan_nsps(Path(folder), dumps.EXTS, keys or config.load().get('keys'))
+    app, fam = nsp.scan_nsps(Path(folder), dumps.EXTS, keys or config.load().get('keys'), program_index)
     g, ap = profiles.by_title(app)
     files = [fam['base'], *(p for _, p in fam['updates']), *(p for _, _, p in fam['dlc'])]
     info = dict(title_id=f'{app:016X}', base=fam['base'].name, updates=[{'version': f'v{v}' if v is not None else None, 'file': p.name} for v, p in fam['updates']],
@@ -297,7 +299,7 @@ class Port:
     def inputs(self):
         o = self.o
         say(f'game folder: {o.folder}')
-        self.app, self.fam = nsp.scan_nsps(o.folder, dumps.EXTS, o.keys)
+        self.app, self.fam = nsp.scan_nsps(o.folder, dumps.EXTS, o.keys, o.program_index)
         tid = f'{self.app:016X}'
         self.work = o.folder / f'{tid}_build'
         g, ap = profiles.by_title(self.app)
@@ -315,7 +317,7 @@ class Port:
             if lib: o.vulkan_driver = lib.resolve(); say(f"the profile asks for Mesa's Turnip driver (vulkan_driver turnip): {lib} is packed (--vulkan-driver system: the device's driver)")
             else: say("[RED] the profile asks for Mesa's Turnip driver (vulkan_driver turnip), and none was found: the device's own driver is used. "
                       "Give one with --vulkan-driver <libvulkan_freedreno.so>, or porter config turnip <path>")
-        builds, need = g.builds(), g.words('shader_versions')
+        builds, need = g.builds(), g.words('shader_versions', '')
         have = nsp.nsp_versions(self.fam, builds)
         self.derived, self.derived_mem, self.lost = '', '', []
         if self.provisional:   # the version the survey saw
@@ -798,14 +800,14 @@ class Port:
         icon = self.icon()
         code = version_code(self.pkg_ver, self.o.vercode_offset)
         if self.o.vercode_offset: say(f'versionCode {code} ({self.pkg_ver} + 1 + offset {self.o.vercode_offset})')
-        external = self.external_activity() if self.o.external_display or self.o.native_keyboard else []
+        external = self.external_activity() if self.o.external_display or self.o.native_keyboard or self.o.companion_folder else []
         driver = self.o.vulkan_driver
         if driver and driver.name != driver_lib_name(driver):   # packed under a lib*.so name (driver_lib_name), copied beside the host library
             driver = self.so.parent / driver_lib_name(driver); shutil.copyfile(self.o.vulkan_driver, driver)
             say(f'--vulkan-driver: {self.o.vulkan_driver.name} is packed as {driver.name} (Android extracts only lib*.so libraries)')
         nsp.run([PY, DM / 'android/apk/mkapk.py', self.so, self.apk_path, paths.signing_key(), '--package', self.package, '--label', self.app_name, '--lib', 'dmhost',
                  '--version-code', str(code), '--version-name', self.display]
-                + (['--landscape'] if self.ap.landscape else []) + icon + self.theme() + self.ui_font() + external + ([] if self.o.debug else ['--release'])
+                + (['--landscape'] if self.ap.landscape else []) + (['--companion-program'] if self.o.companion_folder else []) + icon + self.theme() + self.ui_font() + external + ([] if self.o.debug else ['--release'])
                 + (['--game-mode-performance'] if getattr(self, 'gl', None) is False else [])   # only NVN implements the mode's pacing policy; GL keeps OEM interventions
                 + [a for f in ([driver] + [self.so.parent / n for n in ADRENOTOOLS_LIBS] if driver else []) for a in ('--extra-so', str(f))],
                 self.logs / 'android_apk.log', env=self.env)
@@ -834,6 +836,13 @@ class Port:
         gets the ergo pack), as assets/overlay/ (theme.tsv and an atlas per layout), which the app reads at its first frame (dm/android/overlay_theme.c)"""
         pack = android_profile.theme(self.g.id)
         files = [pack / 'theme.tsv'] + [pack / f'{lay}.png' for lay in android_profile.LAYOUTS]
+        # Some ports carry multiple in-game programs and custom pad styles. The
+        # runtime selects these by program and style; keep them beside the base pack.
+        files += [pack / name for name in (
+            'sonic_standard_theme.tsv', 'sonic_standard_phone.png', 'sonic_standard_tablet.png',
+            'sonic_classic_theme.tsv', 'sonic_classic_phone.png', 'sonic_classic_tablet.png',
+            'shadow_standard_theme.tsv', 'shadow_standard_phone.png', 'shadow_standard_tablet.png',
+            'shadow_classic_theme.tsv', 'shadow_classic_phone.png', 'shadow_classic_tablet.png') if (pack / name).is_file()]
         missing = [f.name for f in files if not f.is_file()]
         if missing: say(f'[RED] the gamepad theme {pack.name} has no {", ".join(missing)}: the app draws its gamepad without a theme'); return []
         self.result['theme'] = pack.name; say(f'gamepad theme: {pack.name}')
@@ -878,6 +887,27 @@ class Port:
                              files={**self.fps_files, **font_files}, profile_h=getattr(self, 'profile_h', None),
                              progress=lambda what: PROG.set(step=f'linking {what}'))
         self.data_path = dst; self.result['data'] = str(dst)
+        if self.o.companion_folder:
+            src = self.o.companion_folder.resolve()
+            if not (src / 'nx2a-data.json').is_file(): raise BuildError(f'not a built data pack: {src}')
+            target = dst / 'program1'; target.mkdir(parents=True, exist_ok=True)
+            for name in ('mods', 'RomFS', 'shaders.dmsv'):
+                item = src / name
+                if not item.exists(): raise BuildError(f'Program 1 data pack is missing {name}: {src}')
+                dest = target / name
+                if item.is_dir(): shutil.copytree(item, dest, symlinks=True)
+                else: shutil.copy2(item, dest)
+            companion_files = [f for name in ('mods', 'RomFS', 'shaders.dmsv')
+                               for f in ((target / name).rglob('*') if (target / name).is_dir() else [target / name]) if f.is_file()]
+            man['files'] += len(companion_files)
+            man['bytes'] += sum(f.stat().st_size for f in companion_files)
+            man['programs'] = [
+                {'index': 0, 'title_id': '01005EA01C0FC000', 'name': 'Shadow Generations', 'data': '.'},
+                {'index': 1, 'title_id': '01005EA01C0FC001', 'name': 'Sonic Generations', 'data': 'program1'}]
+            if part := datapack.part_key(dst, 'program1/RomFS'):
+                man.setdefault('parts', {})['program1/RomFS'] = part
+            (dst / datapack.MANIFEST).write_text(json.dumps(man, indent=2), encoding='utf-8')
+            say(f'Program 1 bundled under {target} (same APK, ProgramActivity)')
         PROG.end(f'{man["files"]:,} files, {man["bytes"] / 2**30:.1f} GB')
 
     def button_font(self):

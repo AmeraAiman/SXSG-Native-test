@@ -83,6 +83,10 @@ void *dm_tsd_get(pthread_key_t k);
 #endif
 
 void load_modules(const char *dir, const char **names, int n);
+// Apply the Sonic X Shadow Generations in-memory FPS patch for the selected target.
+// 0 leaves the game code untouched; unsupported builds are safely refused.
+void dm_game_fps_patch(int target_fps);
+void dm_game_render_patch(int width, int height);
 void run_module_inits(void);
 module_t *nro_find(const uint8_t sha256[32]);   // the mapped NRO with this hash (loader.c)
 int nro_refused(const uint8_t sha256[32]);      // an NRO the pack refused (an online SDK, nro.tsv "refused")

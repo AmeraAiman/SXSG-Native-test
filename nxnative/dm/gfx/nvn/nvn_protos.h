@@ -414,6 +414,7 @@ typedef void (*NVNT_nvnCommandBufferSetSampleMask)(NVNcommandBuffer*, int);
 typedef void (*NVNT_nvnCommandBufferSetRasterizerDiscard)(NVNcommandBuffer*, uint32_t);
 typedef void (*NVNT_nvnCommandBufferSetDepthClamp)(NVNcommandBuffer*, uint32_t);
 typedef void (*NVNT_nvnCommandBufferSetConservativeRasterEnable)(NVNcommandBuffer*, uint32_t);
+typedef void (*NVNT_nvnCommandBufferSetZCullZF32CompressionEnable)(NVNcommandBuffer*, uint32_t);
 typedef void (*NVNT_nvnCommandBufferSetConservativeRasterDilate)(NVNcommandBuffer*, float);
 typedef void (*NVNT_nvnCommandBufferSetSubpixelPrecisionBias)(NVNcommandBuffer*, int, int);
 typedef void (*NVNT_nvnCommandBufferCopyBufferToTexture)(NVNcommandBuffer*, NVNbufferAddress, const NVNtexture*, const NVNtextureView*, const NVNcopyRegion*, int);
@@ -536,7 +537,6 @@ typedef void (*NVNT_nvnCommandBufferSignalEvent)(NVNcommandBuffer*, const NVNeve
 //   nvnCommandBufferOverrideSubtileSize
 //   nvnCommandBufferSetControlMemoryCallbackEnabled
 //   nvnCommandBufferSetProvokingVertexMode
-//   nvnCommandBufferSetZCullZF32CompressionEnable
 //   nvnDeviceSetAutomaticCheckpointsMask
 //   nvnProgramGetSubtileSize
 //   nvnTextureBuilderGetViewOffset

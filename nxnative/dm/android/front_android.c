@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/system_properties.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -61,7 +62,181 @@ ANativeWindow *dm_front_window(void) { pthread_mutex_lock(&g_win_mu); ANativeWin
 static ANativeWindow *phone_window(void) { pthread_mutex_lock(&g_win_mu); ANativeWindow *w = g_win; pthread_mutex_unlock(&g_win_mu); return w; }
 int dm_external_active(void) { return atomic_load(&g_external_active); }
 __attribute__((weak)) void vk_window_lost(void) {}   // the backend lets go of the window's swapchain before the window goes
-static void on_window_created(ANativeActivity *a, ANativeWindow *w) { (void)a; pthread_mutex_lock(&g_win_mu); g_win = w; pthread_mutex_unlock(&g_win_mu); }
+static _Atomic int g_want_display_hz;
+void dm_perf_window(ANativeWindow *w, double fps);
+
+static void front_jni_clear(JNIEnv *env) {
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+}
+
+// Lock Android's WindowManager preferredDisplayModeId / preferredRefreshRate on the UI thread
+// so LTPO panels (e.g. OnePlus 120 Hz) stop pinning the surface to 60 Hz when 120 FPS is selected.
+static void front_apply_display_mode_ui(ANativeActivity *act, int target_hz) {
+    if (!act || !act->vm || !act->clazz || target_hz <= 0) return;
+    JNIEnv *env = NULL;
+    if ((*act->vm)->GetEnv(act->vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK || !env) return;
+
+    jclass act_cls = (*env)->GetObjectClass(env, act->clazz);
+    if (!act_cls) { front_jni_clear(env); return; }
+
+    jmethodID m_get_win = (*env)->GetMethodID(env, act_cls, "getWindow", "()Landroid/view/Window;");
+    jmethodID m_get_wm = (*env)->GetMethodID(env, act_cls, "getWindowManager", "()Landroid/view/WindowManager;");
+    (*env)->DeleteLocalRef(env, act_cls);
+    if (!m_get_win || !m_get_wm) { front_jni_clear(env); return; }
+
+    jobject win = (*env)->CallObjectMethod(env, act->clazz, m_get_win);
+    if ((*env)->ExceptionCheck(env) || !win) { front_jni_clear(env); if (win) (*env)->DeleteLocalRef(env, win); return; }
+
+    jobject wm = (*env)->CallObjectMethod(env, act->clazz, m_get_wm);
+    if ((*env)->ExceptionCheck(env) || !wm) {
+        front_jni_clear(env);
+        if (wm) (*env)->DeleteLocalRef(env, wm);
+        (*env)->DeleteLocalRef(env, win);
+        return;
+    }
+
+    jclass wm_cls = (*env)->GetObjectClass(env, wm);
+    jmethodID m_def_disp = wm_cls ? (*env)->GetMethodID(env, wm_cls, "getDefaultDisplay", "()Landroid/view/Display;") : NULL;
+    if (wm_cls) (*env)->DeleteLocalRef(env, wm_cls);
+    if (!m_def_disp) {
+        front_jni_clear(env);
+        (*env)->DeleteLocalRef(env, wm);
+        (*env)->DeleteLocalRef(env, win);
+        return;
+    }
+
+    jobject disp = (*env)->CallObjectMethod(env, wm, m_def_disp);
+    (*env)->DeleteLocalRef(env, wm);
+    if ((*env)->ExceptionCheck(env) || !disp) {
+        front_jni_clear(env);
+        if (disp) (*env)->DeleteLocalRef(env, disp);
+        (*env)->DeleteLocalRef(env, win);
+        return;
+    }
+
+    jclass disp_cls = (*env)->GetObjectClass(env, disp);
+    jmethodID m_get_mode = disp_cls ? (*env)->GetMethodID(env, disp_cls, "getMode", "()Landroid/view/Display$Mode;") : NULL;
+    jmethodID m_get_modes = disp_cls ? (*env)->GetMethodID(env, disp_cls, "getSupportedModes", "()[Landroid/view/Display$Mode;") : NULL;
+    if (disp_cls) (*env)->DeleteLocalRef(env, disp_cls);
+    if (!m_get_mode || !m_get_modes) {
+        front_jni_clear(env);
+        (*env)->DeleteLocalRef(env, disp);
+        (*env)->DeleteLocalRef(env, win);
+        return;
+    }
+
+    jobject cur_mode = (*env)->CallObjectMethod(env, disp, m_get_mode);
+    jobjectArray modes = (jobjectArray)(*env)->CallObjectMethod(env, disp, m_get_modes);
+    (*env)->DeleteLocalRef(env, disp);
+    if ((*env)->ExceptionCheck(env) || !cur_mode || !modes) {
+        front_jni_clear(env);
+        if (cur_mode) (*env)->DeleteLocalRef(env, cur_mode);
+        if (modes) (*env)->DeleteLocalRef(env, modes);
+        (*env)->DeleteLocalRef(env, win);
+        return;
+    }
+
+    jclass mode_cls = (*env)->GetObjectClass(env, cur_mode);
+    jmethodID m_id = mode_cls ? (*env)->GetMethodID(env, mode_cls, "getModeId", "()I") : NULL;
+    jmethodID m_pw = mode_cls ? (*env)->GetMethodID(env, mode_cls, "getPhysicalWidth", "()I") : NULL;
+    jmethodID m_ph = mode_cls ? (*env)->GetMethodID(env, mode_cls, "getPhysicalHeight", "()I") : NULL;
+    jmethodID m_hz = mode_cls ? (*env)->GetMethodID(env, mode_cls, "getRefreshRate", "()F") : NULL;
+    if (mode_cls) (*env)->DeleteLocalRef(env, mode_cls);
+
+    int best_id = 0;
+    float best_hz = 0.0f;
+    if (m_id && m_pw && m_ph && m_hz) {
+        int cur_w = (*env)->CallIntMethod(env, cur_mode, m_pw);
+        int cur_h = (*env)->CallIntMethod(env, cur_mode, m_ph);
+        jsize n = (*env)->GetArrayLength(env, modes);
+        float want_max = (float)target_hz + 1.5f;
+        float best_diff = 1e9f;
+        for (jsize i = 0; i < n; i++) {
+            jobject m = (*env)->GetObjectArrayElement(env, modes, i);
+            if (!m) continue;
+            int w = (*env)->CallIntMethod(env, m, m_pw);
+            int h = (*env)->CallIntMethod(env, m, m_ph);
+            float hz = (*env)->CallFloatMethod(env, m, m_hz);
+            int id = (*env)->CallIntMethod(env, m, m_id);
+            (*env)->DeleteLocalRef(env, m);
+            if ((*env)->ExceptionCheck(env)) { front_jni_clear(env); continue; }
+            if (w != cur_w || h != cur_h) continue;
+            if (target_hz > 65) {
+                if (hz <= want_max && hz > best_hz) {
+                    best_hz = hz;
+                    best_id = id;
+                }
+            } else {
+                float diff = hz > 60.0f ? (hz - 60.0f) : (60.0f - hz);
+                if (diff < best_diff) {
+                    best_diff = diff;
+                    best_hz = hz;
+                    best_id = id;
+                }
+            }
+        }
+    } else {
+        front_jni_clear(env);
+    }
+    (*env)->DeleteLocalRef(env, cur_mode);
+    (*env)->DeleteLocalRef(env, modes);
+
+    if (best_id != 0) {
+        jclass win_cls = (*env)->GetObjectClass(env, win);
+        jmethodID m_get_attr = win_cls ? (*env)->GetMethodID(env, win_cls, "getAttributes", "()Landroid/view/WindowManager$LayoutParams;") : NULL;
+        jmethodID m_set_attr = win_cls ? (*env)->GetMethodID(env, win_cls, "setAttributes", "(Landroid/view/WindowManager$LayoutParams;)V") : NULL;
+        if (win_cls) (*env)->DeleteLocalRef(env, win_cls);
+        if (m_get_attr && m_set_attr) {
+            jobject lp = (*env)->CallObjectMethod(env, win, m_get_attr);
+            if (!(*env)->ExceptionCheck(env) && lp) {
+                jclass lp_cls = (*env)->GetObjectClass(env, lp);
+                jfieldID f_mode = lp_cls ? (*env)->GetFieldID(env, lp_cls, "preferredDisplayModeId", "I") : NULL;
+                jfieldID f_rate = lp_cls ? (*env)->GetFieldID(env, lp_cls, "preferredRefreshRate", "F") : NULL;
+                if (lp_cls) (*env)->DeleteLocalRef(env, lp_cls);
+                if (f_mode) (*env)->SetIntField(env, lp, f_mode, best_id);
+                else front_jni_clear(env);
+                if (f_rate) (*env)->SetFloatField(env, lp, f_rate, target_hz > 65 ? (jfloat)target_hz : best_hz);
+                else front_jni_clear(env);
+                (*env)->CallVoidMethod(env, win, m_set_attr, lp);
+                front_jni_clear(env);
+                (*env)->DeleteLocalRef(env, lp);
+            } else {
+                front_jni_clear(env);
+                if (lp) (*env)->DeleteLocalRef(env, lp);
+            }
+        } else {
+            front_jni_clear(env);
+        }
+    }
+    (*env)->DeleteLocalRef(env, win);
+}
+
+static void front_call_game_activity_fps(ANativeActivity *act, float fps) {
+    if (!act || !act->vm || !act->clazz) return;
+    JNIEnv *env = NULL;
+    int attached = 0;
+    jint st = (*act->vm)->GetEnv(act->vm, (void **)&env, JNI_VERSION_1_6);
+    if (st == JNI_EDETACHED) {
+        if ((*act->vm)->AttachCurrentThread(act->vm, &env, NULL) != JNI_OK || !env) return;
+        attached = 1;
+    } else if (st != JNI_OK || !env) {
+        return;
+    }
+    jclass cls = (*env)->GetObjectClass(env, act->clazz);
+    if (cls) {
+        jmethodID m = (*env)->GetMethodID(env, cls, "setPreferredRefreshRate", "(F)V");
+        if (m) {
+            (*env)->CallVoidMethod(env, act->clazz, m, (jfloat)fps);
+        }
+        front_jni_clear(env);
+        (*env)->DeleteLocalRef(env, cls);
+    } else {
+        front_jni_clear(env);
+    }
+    if (attached) (*act->vm)->DetachCurrentThread(act->vm);
+}
+
+static void on_window_created(ANativeActivity *a, ANativeWindow *w) { pthread_mutex_lock(&g_win_mu); g_win = w; pthread_mutex_unlock(&g_win_mu); front_apply_display_mode_ui(a, atomic_load(&g_want_display_hz)); }
 static void on_window_destroyed(ANativeActivity *a, ANativeWindow *w) { (void)a; (void)w; pthread_mutex_lock(&g_win_mu); g_win = NULL; pthread_mutex_unlock(&g_win_mu); vk_window_lost(); }
 JNIEXPORT void JNICALL Java_org_nx2a_ExternalActivity_externalSurface(JNIEnv *env, jclass cls, jobject surface) {
     (void)cls;
@@ -83,22 +258,132 @@ static _Atomic int g_set_grid;   // the layout editor's Snap to grid
 // controller's Home/Menu key open the menu (handle_event); the layout editor shows it darkened. The external screen's gamepad keeps it (externalOverlay)
 static _Atomic int g_menu_btn = 1;
 static _Atomic int g_set_labels = -1;   // a controller's face buttons by their label (1) or their position (0); -1: as env.txt says (pad_labels)
+static _Atomic int g_set_scheme;        // 0 = Auto, 1 = Standard, 2 = Classic
+int dm_overlay_scheme(void) { return atomic_load(&g_set_scheme); }
+int dm_overlay_legacy_controls(void);
+int dm_overlay_legacy_touch(void);
 // the player's own layout (overlay_layout.h dm_overlay_custom): [0] the saved one (settings.txt ui= rows), [1] the layout editor's while it is open; per layout
 // and control: x + 1, y + 1 in 1/10000 of the window's width and height (0 = the layout's place), the size factor in 1/1000 (0 = 1), 1 when hidden
 #define CUST_K 4
 static _Atomic int g_cust[2][2][DM_AOV_N][CUST_K], g_cust_ver, g_edit;
 static const char *const LAYOUT_NAMES[2] = {"tablet", "phone"};
 static int ctl_named(const char *n) { for (int i = 0; i < OV_N; i++) if (!strcmp(OV_LAYOUTS[0][i].name, n)) return i; return -1; }
-int dm_opmode(void); void dm_set_opmode(int m);   // hle_oe.c: 0 handheld, 1 docked; a change reaches the game as the Switch's operation mode notification
+int dm_opmode(void);   // hle_oe.c: the operation mode selected independently of internal resolution
+static _Atomic int g_target_fps, g_graphics_diagnostics;
+void nvn_present_config(int hz, int display_mode);
+static void graphics_diagnostics_start(void) {
+    if (!atomic_load(&g_graphics_diagnostics)) return;
+    char path[700];
+    snprintf(path, sizeof path, "%s/fps-timing.tsv", g_root);
+    setenv("DM_NVN_TSV", path, 1);
+    setenv("DM_NVN_TSV_CALLS", "0", 1);
+    setenv("DM_SLOWFRAME", "1", 1);
+    setenv("DM_VK_SAMP_LOG", "128", 1);
+    setenv("DM_VK_LOG_UPLOADS", "1", 1);
+    setenv("DM_VK_LOG_SPARSE", "1", 1);
+    setenv("DM_VK_MEM_DIAG", "1", 1);
+    setenv("DM_VK_PASS_TIMES", "1", 1);
+    setenv("DM_VK_PRESENT_EXTENTS", "1", 0);
+    // Frame dumps perform synchronous GPU readback. Keep them opt-in via
+    // env.txt so ordinary timing captures do not stall a loading transition.
+    LOG("[graphics] timing diagnostics enabled");
+}
+static const int TARGET_FPS[] = {0, 30, 60, 120};
+static _Atomic int g_set_render_scale = 2; // 0=0.50x, 1=0.75x, 2=1.00x of the selected internal resolution
+static _Atomic int g_set_resolution = 1; // 0=1080p, 1=720p, 2=540p, 3=480p, 4=360p
+static _Atomic int g_set_driver = 0;       // 0=System, 1=the Turnip library packaged in this APK
+static _Atomic int g_turnip_allowed;
+static char g_turnip_driver[128];          // captured from env.txt before a System selection clears DM_VK_DRIVER
+static const int GAME_RENDER_WIDTHS[5] = {1920, 1280, 960, 854, 640};
+static const int GAME_RENDER_HEIGHTS[5] = {1080, 720, 540, 480, 360};
+static const char *const RENDER_SCALE_VALUES[3] = {"0.50", "0.75", "1.00"};
+static int turnip_supported_device(void) {
+    char value[PROP_VALUE_MAX] = {0};
+    const char *keys[] = {"ro.hardware.vulkan", "ro.hardware.egl"};
+    for (unsigned i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        value[0] = 0;
+        if (__system_property_get(keys[i], value) <= 0) continue;
+        for (char *p = value; *p; p++) if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
+        if (strstr(value, "adreno") || strstr(value, "freedreno")) return 1;
+        if (strstr(value, "mali") || strstr(value, "vivante") || strstr(value, "powervr")) return 0;
+    }
+    return 0; // unknown GPUs keep Android's system Vulkan driver
+}
+static void graphics_driver_apply(int use_turnip) {
+    int requested = !!use_turnip;
+    use_turnip = requested && atomic_load(&g_turnip_allowed) && g_turnip_driver[0];
+    if (requested && !use_turnip) LOG("[graphics] bundled Turnip is unavailable for this GPU or APK; using system Vulkan");
+    atomic_store(&g_set_driver, use_turnip);
+    if (use_turnip) {
+        setenv("DM_VK_DRIVER", g_turnip_driver, 1);
+        LOG("[graphics] bundled Turnip selected: %s (restart required)", g_turnip_driver);
+    } else {
+        unsetenv("DM_VK_DRIVER");
+        LOG("[graphics] system Vulkan selected (restart required)");
+    }
+}
+static void graphics_settings_apply(int apply_live) {
+    int ri = atomic_load(&g_set_resolution), si = atomic_load(&g_set_render_scale);
+    if (ri < 0 || ri >= 5) ri = 0;
+    if (si < 0 || si >= 3) si = 2;
+    float scale = si == 0 ? 0.50f : si == 1 ? 0.75f : 1.00f;
+    int width = ((int)(GAME_RENDER_WIDTHS[ri] * scale + 0.5f)) & ~1;
+    int height = ((int)(GAME_RENDER_HEIGHTS[ri] * scale + 0.5f)) & ~1;
+    char value[16];
+    snprintf(value, sizeof value, "%d", width); setenv("DM_GAME_RENDER_WIDTH", value, 1);
+    snprintf(value, sizeof value, "%d", height); setenv("DM_GAME_RENDER_HEIGHT", value, 1);
+    setenv("DM_RENDER_SCALE", RENDER_SCALE_VALUES[si], 1); // retained for other games' frame-step scale state
+    if (apply_live) dm_game_render_patch(width, height);
+    LOG("[graphics] internal view %dx%d (%dp × %.2f), output scale unchanged", width, height, GAME_RENDER_HEIGHTS[ri], scale);
+}
 static void settings_load(void) {
+    const char *packaged_driver = getenv("DM_VK_DRIVER");
+    if (!packaged_driver || !*packaged_driver) {
+        Dl_info di;
+        if (dladdr((void *)settings_load, &di) && di.dli_fname && strrchr(di.dli_fname, '/')) {
+            char dir[512], at_path[560], drv_path[560];
+            snprintf(dir, sizeof dir, "%.*s", (int)(strrchr(di.dli_fname, '/') - di.dli_fname), di.dli_fname);
+            snprintf(at_path, sizeof at_path, "%s/libadrenotools.so", dir);
+            snprintf(drv_path, sizeof drv_path, "%s/libvulkan_freedreno.so", dir);
+            if (!access(at_path, R_OK) && !access(drv_path, R_OK)) packaged_driver = "libvulkan_freedreno.so";
+        }
+    }
+    snprintf(g_turnip_driver, sizeof g_turnip_driver, "%s", packaged_driver ? packaged_driver : "");
+    atomic_store(&g_turnip_allowed, g_turnip_driver[0] && turnip_supported_device());
+    int driver_setting = -1; // absent means use the APK's packaged driver when this GPU supports it
     char p[600]; snprintf(p, sizeof p, "%s/settings.txt", g_root); FILE *f = fopen(p, "r"); char line[128];
-    if (!f) return;
+    if (!f) { graphics_driver_apply(atomic_load(&g_turnip_allowed)); graphics_settings_apply(0); return; }
     while (fgets(line, sizeof line, f)) { int v; if (sscanf(line, "overlay=%d", &v) == 1) atomic_store(&g_set_overlay, v != 0); else if (sscanf(line, "rumble=%d", &v) == 1) atomic_store(&g_set_rumble, v != 0);
         else if (sscanf(line, "fps=%d", &v) == 1) atomic_store(&g_set_fps, v != 0);
-        else if (sscanf(line, "docked=%d", &v) == 1) setenv("DM_OPMODE", v ? "1" : "0", 1);   // over env.txt's: the host reads it once, at its first query
+        else if (sscanf(line, "graphics_diagnostics=%d", &v) == 1) atomic_store(&g_graphics_diagnostics, v == 1);
+        else if (sscanf(line, "target_fps=%d", &v) == 1) {
+            for (int i = 1; i < 4; i++) if (v == TARGET_FPS[i]) {
+                atomic_store(&g_target_fps, i);
+                atomic_store(&g_want_display_hz, v);
+                setenv("DM_PRESENT_INTERVAL", "display", 1);
+                setenv("DM_PRESENT_HZ", v == 30 ? "30" : v == 60 ? "60" : "120", 1);
+                setenv("DM_VK_WINDOW_GAME_RATE", "1", 1);
+                setenv("DM_GAMEPATCH_FPS", v == 30 ? "30" : v == 60 ? "60" : "120", 1);
+                // A 120 Hz request is an engine/display ceiling, not the host's
+                // 60 Hz frame-step cap. Keep the game's own frame pacing active
+                // and let the engine patch plus display cadence reach 120.
+                setenv("DM_FPS_TARGET", v == 30 ? "30" : v == 60 ? "60" : "0", 1);
+                dm_game_fps_patch(v == 30 ? 30 : v == 60 ? 60 : 120);
+                nvn_present_config(v, 1);
+                setenv("DM_FPS_CEILING", "0", 1);
+                setenv("DM_ADAPTIVE_FPS", "0", 1);
+                break;
+            }
+        }
+        else if (sscanf(line, "render_scale=%d", &v) == 1) {
+            atomic_store(&g_set_render_scale, v < 0 ? 2 : v > 2 ? 2 : v);
+        }
+        else if (sscanf(line, "driver=%d", &v) == 1) driver_setting = v != 0;
+        else if (sscanf(line, "resolution=%d", &v) == 1 && v >= 0 && v < 5) atomic_store(&g_set_resolution, v);
         else if (sscanf(line, "opacity=%d", &v) == 1) atomic_store(&g_set_opacity, v < OV_OPACITY_MIN ? OV_OPACITY_MIN : v > OV_OPACITY_MAX ? OV_OPACITY_MAX : v);
         else if (sscanf(line, "grid=%d", &v) == 1) atomic_store(&g_set_grid, v != 0);
         else if (sscanf(line, "labels=%d", &v) == 1) atomic_store(&g_set_labels, v != 0);
+        else if (sscanf(line, "scheme=%d", &v) == 1) atomic_store(&g_set_scheme, v % 3);
         else if (!strncmp(line, "ui=", 3)) {   // ui=<layout>,<control>,<x>,<y>,<size>[,<hidden>]: x, y in 1/10000 of the window (-1 the layout's place), size in 1/1000
             char lay[16], name[32]; int x, y, z, hid = 0, l, i;
             if (sscanf(line + 3, "%15[^,],%31[^,],%d,%d,%d,%d", lay, name, &x, &y, &z, &hid) < 5 || (i = ctl_named(name)) < 0) continue;
@@ -111,13 +396,21 @@ static void settings_load(void) {
         else if (sscanf(line, "menu_y=%d", &v) == 1 && v >= 0 && v <= 10000) { int m = ctl_named("menu"); for (int l = 0; l < 2 && m >= 0; l++) atomic_store(&g_cust[0][l][m][1], v + 1); }   // the editor
     }
     fclose(f);
+    graphics_driver_apply(driver_setting < 0 ? atomic_load(&g_turnip_allowed) : driver_setting);
+    graphics_settings_apply(0);
 }
 static void settings_save(void) {
     char p[600], tmp[610]; snprintf(p, sizeof p, "%s/settings.txt", g_root); snprintf(tmp, sizeof tmp, "%s.new", p);
     FILE *f = fopen(tmp, "w"); if (!f) { LOG("[RED] cannot write %s", tmp); return; }
-    fprintf(f, "overlay=%d\nrumble=%d\ndocked=%d\nfps=%d\nopacity=%d\ngrid=%d\n", atomic_load(&g_set_overlay), atomic_load(&g_set_rumble), dm_opmode() != 0, atomic_load(&g_set_fps),
+    fprintf(f, "overlay=%d\nrumble=%d\nresolution=%d\nfps=%d\nopacity=%d\ngrid=%d\n", atomic_load(&g_set_overlay), atomic_load(&g_set_rumble), atomic_load(&g_set_resolution), atomic_load(&g_set_fps),
             atomic_load(&g_set_opacity), atomic_load(&g_set_grid));
+    fprintf(f, "graphics_diagnostics=%d\n", atomic_load(&g_graphics_diagnostics));
+    fprintf(f, "render_scale=%d\n", atomic_load(&g_set_render_scale));
+    fprintf(f, "driver=%d\n", atomic_load(&g_set_driver));
+    int target = atomic_load(&g_target_fps);
+    if (target) fprintf(f, "target_fps=%d\n", TARGET_FPS[target]);
     if (atomic_load(&g_set_labels) >= 0) fprintf(f, "labels=%d\n", atomic_load(&g_set_labels));   // (only once the player chose: until then env.txt decides)
+    fprintf(f, "scheme=%d\n", atomic_load(&g_set_scheme));
     for (int l = 0; l < 2; l++) for (int i = 0; i < OV_N; i++) {
         _Atomic int *c = g_cust[0][l][i]; int x = atomic_load(&c[0]), y = atomic_load(&c[1]), z = atomic_load(&c[2]), hid = atomic_load(&c[3]);
         if ((x && y) || z || hid) fprintf(f, "ui=%s,%s,%d,%d,%d,%d\n", LAYOUT_NAMES[l], OV_LAYOUTS[0][i].name, x && y ? x - 1 : -1, x && y ? y - 1 : -1, z ? z : 1000, hid);
@@ -131,6 +424,7 @@ __attribute__((weak)) void dm_overlay_redraw(void) {}   // the backend presents 
 
 // ---- holding the game: in the background and while the pause menu is open. Its clock reads wait (reason 1) and its audio goes to the silent sink ----
 static _Atomic int g_running, g_bg, g_menu;
+int dm_overlay_legacy_touch(void) { return !atomic_load(&g_menu) && dm_overlay_legacy_controls(); }
 static pthread_mutex_t g_hold_mu = PTHREAD_MUTEX_INITIALIZER; static int g_held;
 static _Atomic int g_ime_on;
 static _Atomic int g_tx_on;   // text entry open (front_text_input): the game is held as by the menu
@@ -150,7 +444,7 @@ static void on_pause(ANativeActivity *a) { (void)a; go_background(); dm_perf_gpu
 // Back in front, the game is out of focus until the window has the input focus again (Android sends it after onResume): without this it stayed OutOfFocus for good,
 // and Blasphemous 2's Unity, which asks for focus notifications, kept its title paused and ignored every press after a trip to another app. A window losing focus while in
 // front (a system dialog, the notification shade) is OutOfFocus as on the Switch's HOME overlay
-static void on_window_focus(ANativeActivity *a, int focused) { (void)a; if (atomic_load(&g_running) && !atomic_load(&g_bg)) dm_focus_set(focused ? 1 : 2); }
+static void on_window_focus(ANativeActivity *a, int focused) { if (focused) front_apply_display_mode_ui(a, atomic_load(&g_want_display_hz)); if (atomic_load(&g_running) && !atomic_load(&g_bg)) dm_focus_set(focused ? 1 : 2); }
 // A save manager's request, or a RomFS the app cannot read (romfs_readable), asked the app to end (ANativeActivity_onCreate): Activity.finish() when it is resumed, through JNI on the main thread.
 // ANativeActivity_finish, from onCreate or from here, left the activity on the screen (Y700, Android 16), and porter's am start -W waited out its timeout
 static int g_quit;
@@ -182,7 +476,7 @@ static void activity_game_mode(ANativeActivity *a) {
     }
     dm_perf_game_mode(mode);   // absent service / older Android keeps the standard policy
 }
-static void on_resume(ANativeActivity *a) { if (g_quit) { act_finish(a); return; } activity_game_mode(a); go_foreground(); }
+static void on_resume(ANativeActivity *a) { if (g_quit) { act_finish(a); return; } activity_game_mode(a); front_apply_display_mode_ui(a, atomic_load(&g_want_display_hz)); go_foreground(); }
 static void on_destroy(ANativeActivity *a) { (void)a; dm_perf_gpu_release(); _exit(0); }   // one game per process
 
 // ---- input ----
@@ -376,7 +670,10 @@ static _Atomic int64_t g_press_t[16], g_menu_t, g_stick_t[2];   // when each ove
 static _Atomic uint64_t g_touch_btn;   // the overlay buttons held, cleared by the menu or keyboard
 static int64_t mono_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec; }
 // A system input device can report itself as an active controller (issues #22, #210). The saved choice must still work, and the menu must stay reachable.
-int dm_overlay_visible(void) { return atomic_load(&g_set_overlay) && atomic_load(&g_overlay) ? 1 : 2; }
+int dm_overlay_visible(void) {
+    if (atomic_load(&g_set_overlay)) return 1;
+    return atomic_load(&g_menu_btn) ? 2 : 0;
+}
 int dm_overlay_layout(void) {   // the phone's layout in a window at least OV_PHONE_ASPECT wide for its height (overlay_layout.h)
     static int last_w = -1, last_h = -1, phone;
     ANativeWindow *w = phone_window(); int ww = w ? ANativeWindow_getWidth(w) : 0, wh = w ? ANativeWindow_getHeight(w) : 0;
@@ -403,7 +700,10 @@ int64_t dm_overlay_pressed(int ctl, uint64_t bit) {
     if (ctl < 0 || ctl >= OV_N) return 0;
     if (OV_CTLS[ctl].kind == OV_MENU) return atomic_load(&g_menu_t);
     if (OV_CTLS[ctl].kind == OV_STICK_L || OV_CTLS[ctl].kind == OV_STICK_R) return atomic_load(&g_stick_t[OV_CTLS[ctl].kind == OV_STICK_R]);
-    if (OV_CTLS[ctl].kind == OV_BUTTON) bit = OV_CTLS[ctl].btn;
+    if (OV_CTLS[ctl].kind == OV_BUTTON) {
+        bit = OV_CTLS[ctl].btn;
+        if (bit == DM_BTN_ZR && dm_overlay_legacy_touch()) bit = DM_BTN_Y;
+    }
     return bit && bit < 1u << 16 ? atomic_load(&g_press_t[__builtin_ctzll(bit)]) : 0;
 }
 static int g_dpi;   // the display's density (AConfiguration), 0 = unknown
@@ -589,8 +889,9 @@ int dm_menu_state(void) {
     if (!atomic_load(&g_menu)) return -1;
     if (atomic_load(&g_edit)) return OVE_ST | atomic_load(&g_ed_st);
     if (atomic_load(&g_sp_on)) return OVS_ST | (atomic_load(&g_sp_hi) + 1) << 4 | (atomic_load(&g_sp_ver) & 255) << 20;
+    int tab = atomic_load(&g_menu_tab);
     return atomic_load(&g_set_overlay) | atomic_load(&g_set_rumble) << 1 | (dm_opmode() != 0) << 2 | atomic_load(&g_set_fps) << 3 | (atomic_load(&g_menu_hi) + 1) << 4 |
-           atomic_load(&g_menu_tab) << 8 | atomic_load(&g_set_opacity) << 9 | atomic_load(&g_sv_st) << 20 | (atomic_load(&g_sv_n) & 15) << 24 | pad_labels() << 28;
+           (tab & 1) << 8 | (tab & 2) << 18 | atomic_load(&g_target_fps) << 29 | atomic_load(&g_set_opacity) << 9 | (tab == 2 ? ((atomic_load(&g_set_render_scale) & 3) << 20 | (atomic_load(&g_set_driver) & 1) << 22 | (atomic_load(&g_set_resolution) & 7) << OVM_RESOLUTION_SHIFT | atomic_load(&g_turnip_allowed) << 27 | atomic_load(&g_graphics_diagnostics) << OVM_DIAGNOSTICS_BIT) : (atomic_load(&g_sv_st) << 20 | (atomic_load(&g_sv_n) & 15) << 24)) | (tab == 0 ? (atomic_load(&g_set_scheme) & 3) << 26 : 0) | pad_labels() << 28;
 }
 int dm_overlay_fps(void) { return atomic_load(&g_set_fps) && !atomic_load(&g_menu); }   // gfx_vk_present.c draws the counter (not while the menu holds the game)
 static void menu_open(int hi) {
@@ -637,8 +938,58 @@ static void menu_do(int item) {
     if (item == OVM_OVERLAY) { atomic_store(&g_set_overlay, !atomic_load(&g_set_overlay)); atomic_store(&g_overlay, 1); settings_save(); }
     else if (item == OVM_RUMBLE) { int on = !atomic_load(&g_set_rumble); atomic_store(&g_set_rumble, on); dm_haptics_android_set(on); settings_save(); }
     else if (item == OVM_FPS) { atomic_store(&g_set_fps, !atomic_load(&g_set_fps)); settings_save(); }
-    else if (item == OVM_MODE) { dm_set_opmode(dm_opmode() ? 0 : 1); settings_save(); }   // the game takes it when it goes on
+    else if (item == OVM_DIAGNOSTICS) { atomic_store(&g_graphics_diagnostics, !atomic_load(&g_graphics_diagnostics)); settings_save(); }
+    else if (item == OVM_TARGET) {
+        int t = (atomic_load(&g_target_fps) + 1) % 4;
+        atomic_store(&g_target_fps, t);
+        if (t > 0 && t < 4) {
+            int hz = (t == 1) ? 30 : (t == 2) ? 60 : 120;
+            atomic_store(&g_want_display_hz, hz);
+            setenv("DM_PRESENT_INTERVAL", "display", 1);
+            setenv("DM_PRESENT_HZ", t == 1 ? "30" : t == 2 ? "60" : "120", 1);
+            setenv("DM_VK_WINDOW_GAME_RATE", "1", 1);
+            setenv("DM_GAMEPATCH_FPS", t == 1 ? "30" : t == 2 ? "60" : "120", 1);
+            // Do not install the host's 60 fps frame-step cap for 120: it would
+            // negate the 120 fps engine patch while the UI still said 120.
+            setenv("DM_FPS_TARGET", t == 1 ? "30" : t == 2 ? "60" : "0", 1);
+            dm_game_fps_patch(hz);
+            nvn_present_config(hz, 1);
+            dm_perf_window(dm_front_window(), (double)hz);
+            front_call_game_activity_fps(g_act, (float)(t == 3 ? 120 : 60));
+            setenv("DM_FPS_CEILING", "0", 1);
+            setenv("DM_ADAPTIVE_FPS", "0", 1);
+        } else {
+            atomic_store(&g_want_display_hz, 0);
+            unsetenv("DM_PRESENT_HZ");
+            unsetenv("DM_PRESENT_INTERVAL");
+            unsetenv("DM_VK_WINDOW_GAME_RATE");
+            unsetenv("DM_GAMEPATCH_FPS");
+            unsetenv("DM_FPS_TARGET");
+            unsetenv("DM_FPS_CEILING");
+            unsetenv("DM_ADAPTIVE_FPS");
+            dm_game_fps_patch(0);
+            nvn_present_config(-1, 0);   // re-read the default host pacing on the next present
+            dm_perf_window(dm_front_window(), 60.0);
+            front_call_game_activity_fps(g_act, 60.0f);
+        }
+        settings_save();
+    }
+    else if (item == OVM_SCALE) {
+        int sc = (atomic_load(&g_set_render_scale) + 1) % 3;
+        atomic_store(&g_set_render_scale, sc);
+        graphics_settings_apply(1);
+        settings_save();
+    }
+    else if (item == OVM_DRIVER) {
+        if (!atomic_load(&g_turnip_allowed)) LOG("[graphics] custom Turnip driver is limited to detected Adreno GPUs; system driver remains selected");
+        else {
+            graphics_driver_apply(!atomic_load(&g_set_driver));
+            settings_save();
+        }
+    }
+    else if (item == OVM_MODE) { atomic_store(&g_set_resolution, (atomic_load(&g_set_resolution) + 1) % 5); graphics_settings_apply(1); settings_save(); }
     else if (item == OVM_PAD) { atomic_store(&g_set_labels, !pad_labels()); settings_save(); }   // at once (pad_labels)
+    else if (item == OVM_SCHEME) { atomic_store(&g_set_scheme, (atomic_load(&g_set_scheme) + 1) % 3); settings_save(); }
     else if (item == OVM_TAB) { menu_tab(atomic_load(&g_menu_tab) + 1); return; }
     else if (item == OVM_EDIT) { dm_haptics_android_tap(); ed_open(); return; }
     else if (item == OVM_OPACITY) return;   // (the slider is dragged, or stepped with left and right)
@@ -1313,9 +1664,30 @@ static void on_queue_destroyed(ANativeActivity *a, AInputQueue *q) { (void)a; AI
 
 // ---- the host ----
 int main(int argc, char **argv);   // dm/host/main.c
+static int g_program_index;
+static int g_companion_data;
+int dm_program_index(void) { return g_program_index; }
+int dm_front_execute_program(int index) {
+    if (index < 0 || index > 1 || !g_act || !g_act->vm) return 0;
+    JNIEnv *env = NULL;
+    int attached = 0;
+    if ((*g_act->vm)->GetEnv(g_act->vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+        if ((*g_act->vm)->AttachCurrentThread(g_act->vm, &env, NULL) != JNI_OK) return 0;
+        attached = 1;
+    }
+    jclass cls = (*env)->GetObjectClass(env, g_act->clazz);
+    jmethodID method = cls ? (*env)->GetMethodID(env, cls, "openCompanionProgram", "(I)Z") : NULL;
+    jboolean started = method ? (*env)->CallBooleanMethod(env, g_act->clazz, method, index) : JNI_FALSE;
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); started = JNI_FALSE; }
+    if (cls) (*env)->DeleteLocalRef(env, cls);
+    if (attached) (*g_act->vm)->DetachCurrentThread(g_act->vm);
+    if (started) { LOG("[oe] starting program %d", index); _exit(0); }
+    return 0;
+}
 static void *host_thread(void *a) {
     (void)a;
     char mods[600]; snprintf(mods, sizeof mods, "%s/mods", g_root);
+    if (g_companion_data) snprintf(mods, sizeof mods, "%s/program1/mods", g_root);
     char *argv[] = {"dmhost", mods, NULL};
     atomic_store(&g_running, 1);
     int rc = main(2, argv);
@@ -1329,7 +1701,7 @@ static void env_file(const char *path) {   // KEY=VALUE per line (# comments): s
     while (fgets(line, sizeof line, f)) {
         char *e = line + strlen(line); while (e > line && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ')) *--e = 0;
         if (!line[0] || line[0] == '#') continue;
-        char *eq = strchr(line, '='); if (!eq) continue; *eq = 0; setenv(line, eq + 1, 1);
+        char *eq = strchr(line, '='); if (!eq) continue; *eq = 0; setenv(line, eq + 1, 0);
     }
     fclose(f);
 }
@@ -1404,6 +1776,71 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     snprintf(p, sizeof p, "%s/temp", act->internalDataPath); mkdir(p, 0700); setenv("DM_TEMP", p, 0);
     snprintf(p, sizeof p, "%s/shaders.dmsv", g_root); setenv("DM_VK_SHADERS", p, 0);
     snprintf(p, sizeof p, "%s/env.txt", g_root); env_file(p);
+    if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull) {
+        setenv("DM_VK_LRZ_TOUCH", "0", 0);
+        setenv("DM_VK_SETSPLIT", "1", 0);
+        setenv("DM_VK_CB_DRAWS", "0", 0);
+        setenv("DM_VK_FDZ", "0", 0);
+        setenv("DM_VK_BC_DRAW", "2", 0);
+        setenv("DM_SVC_SPIN", "1", 0);
+        setenv("DM_ADAPTIVE_FPS", "0", 0);
+        setenv("DM_NVN_CPU_TEX2D_FIRST_USE", "1", 0);
+        setenv("DM_GPU_TURBO", "auto", 1);
+        setenv("DM_PIN_REPLAY", "perf", 0);
+        setenv("DM_NVN_ASYNC", "1", 0);
+        setenv("DM_SXS_FAST_SSSS", "1", 0);
+        setenv("DM_SXS_FAST_AO", "1", 0);
+    }
+    { g_program_index = (int)(DM_GAME_PROGRAM_ID & 0xfffu);
+      // FindClass from this native callback can use the system class loader, which
+      // cannot see app classes on Android. Read the explicit program index passed
+      // in the launch Intent instead; ProgramActivity is process :program1.
+      jclass ac = (*env)->GetObjectClass(env, act->clazz);
+      jmethodID get_intent = ac ? (*env)->GetMethodID(env, ac, "getIntent", "()Landroid/content/Intent;") : NULL;
+      jobject intent = get_intent ? (*env)->CallObjectMethod(env, act->clazz, get_intent) : NULL;
+      jclass ic = intent ? (*env)->GetObjectClass(env, intent) : NULL;
+      jmethodID get_extra = ic ? (*env)->GetMethodID(env, ic, "getIntExtra", "(Ljava/lang/String;I)I") : NULL;
+      jstring key = get_extra ? (*env)->NewStringUTF(env, "dm_program_id") : NULL;
+      if (key) {
+          jint requested = (*env)->CallIntMethod(env, intent, get_extra, key, g_program_index);
+          if (!(*env)->ExceptionCheck(env) && (requested == 0 || requested == 1)) g_program_index = requested;
+          (*env)->DeleteLocalRef(env, key);
+      }
+      if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+      if (ic) (*env)->DeleteLocalRef(env, ic);
+      if (intent) (*env)->DeleteLocalRef(env, intent);
+      if (ac) (*env)->DeleteLocalRef(env, ac);
+      if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull) {
+          if (g_program_index == 1) {
+              // Sonic Generations: 15-worker-thread engine + 2-texture NVN swapchain.
+              // Keep short spin handoffs (8 us) and overlap CPU frame with async replay;
+              // replay pinning (perf cores) and thermal-guarded GPU turbo are set above for both programs.
+              setenv("DM_SVC_SPIN_US", "8", 0);
+              setenv("DM_NVN_ACQ_REPLAYED", "0", 0);
+          } else {
+              setenv("DM_SVC_SPIN_US", "6", 0);
+          }
+      }
+      // A standalone Program 1 APK and a companion bundled under program1/ both use the same host.
+      char id[32]; snprintf(id, sizeof id, "%016llx", (unsigned long long)((DM_GAME_PROGRAM_ID & ~0xfffull) | (unsigned)g_program_index)); setenv("DM_PROGRAM_ID", id, 1);
+      LOG("[program] Activity selected ExecuteProgram %d (%s)", g_program_index, id);
+      g_companion_data = g_program_index == 1 && (DM_GAME_PROGRAM_ID & 0xfffu) == 0;
+      if (g_companion_data) {
+          const char *const paths[] = {"mods/main.patched.bin", "RomFS", "shaders.dmsv"};
+          for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++) {
+              snprintf(p, sizeof p, "%s/program1/%s", g_root, paths[i]);
+              if (access(p, R_OK) != 0) {
+                  LOG("[program] Sonic data unavailable: %s", p);
+                  g_quit = 1;
+                  return;
+              }
+          }
+          snprintf(p, sizeof p, "%s/program1/RomFS", g_root);
+          setenv("DM_ROMFS", p, 1);
+          snprintf(p, sizeof p, "%s/program1/shaders.dmsv", g_root);
+          setenv("DM_VK_SHADERS", p, 1);
+      }
+    }
     { const char *e = getenv("DM_MENU_BUTTON"); if (e && *e && !atoi(e)) { atomic_store(&g_menu_btn, 0); LOG("[overlay] DM_MENU_BUTTON=0: no menu button (Back opens the menu)"); } }
 #ifdef DM_RELEASE
     unsetenv("DM_CTL");   // a release build takes no remote key presses (the control file is a development tool)
@@ -1411,7 +1848,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     // the save manager's requests (saves_android.c), before the host mounts the save: an import chosen in the menu or pushed by porter, an export porter asks for
     if (dm_saves_start(g_root)) { LOG("[saves] the request asked the app to end: the game is not started"); g_quit = 1; return; }
     if (!romfs_readable(act, sdk)) { g_quit = 1; return; }   // after the save manager's requests, which need no RomFS
-    settings_load(); dm_haptics_android_start(act, atomic_load(&g_set_rumble)); dm_lan_android_start(act);
+    settings_load(); front_apply_display_mode_ui(act, atomic_load(&g_want_display_hz)); graphics_diagnostics_start(); dm_haptics_android_start(act, atomic_load(&g_set_rumble)); dm_lan_android_start(act);
     g_vm = act->vm;
     { pthread_t w; if (!pthread_create(&w, NULL, pad_watch, act->vm)) pthread_detach(w); }
     { pthread_t w; if (!pthread_create(&w, NULL, temp_watch, act->vm)) pthread_detach(w); }

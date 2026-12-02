@@ -120,34 +120,39 @@ static void exec_ops(const uint8_t *p) {
         case OP_SET_RT: set_rt((const p_set_rt *)a); break;
         case OP_CLEAR_COLOR: if (!g_rc_skip) { clear_color((const p_clear_color *)a); pixel_history_record(1, -1, 0, 0, 0, 0, 0); } break;
         case OP_CLEAR_DS: if (!g_rc_skip) { clear_ds((const p_clear_ds *)a); pixel_history_record(2, -1, 0, 0, 0, 0, 0); } break;
-        case OP_VIEWPORTS: { const p_viewports *v = (const p_viewports *)a; for (int i = 0; i < v->n && v->first + i < 16; i++) memcpy(S.vp[v->first + i], v->v[i], 16); break; }
-        case OP_SCISSOR: S.sc = *(const p_scissor *)a; S.sc_set = 1; break;
-        case OP_DEPTH_RANGE: { const p_depth_range *d = (const p_depth_range *)a; S.dnear = d->n; S.dfar = d->f; break; }
+        case OP_VIEWPORTS: { const p_viewports *v = (const p_viewports *)a; for (int i = 0; i < v->n && v->first + i < 16; i++) if (memcmp(S.vp[v->first + i], v->v[i], 16)) { memcpy(S.vp[v->first + i], v->v[i], 16); g_dyn_dirty |= DYN_VP; } break; }
+        case OP_SCISSOR: { const p_scissor *sc = (const p_scissor *)a; if (!S.sc_set || memcmp(&S.sc, sc, sizeof *sc)) { S.sc = *sc; S.sc_set = 1; g_dyn_dirty |= DYN_SC; } break; }
+        case OP_DEPTH_RANGE: { const p_depth_range *d = (const p_depth_range *)a; if (S.dnear != d->n || S.dfar != d->f) { S.dnear = d->n; S.dfar = d->f; g_dyn_dirty |= DYN_VP; } break; }
         case OP_BIND_PROGRAM: bind_program((const p_bind_program *)a); break;
         case OP_BIND_STATE: { const p_bind_state *s = (const p_bind_state *)a;
             switch (s->kind) {
-            case 0: { blend_st b; memcpy(&b, s->bytes, sizeof b); if (b.target < 8) S.blend[b.target] = b; break; }
-            case 1: memcpy(&S.color, s->bytes, sizeof S.color); break;
-            case 2: { chmask_st mask;memcpy(&mask,s->bytes,sizeof mask);bind_chmask(mask.mask);break; }
-            case 3: memcpy(&S.ms, s->bytes, sizeof S.ms); break;
-            case 4: memcpy(&S.poly, s->bytes, sizeof S.poly); break;
-            case 5: memcpy(&S.ds, s->bytes, sizeof S.ds); break;
+            case 0: { blend_st b; memcpy(&b, s->bytes, sizeof b); if (b.target < 8 && memcmp(&S.blend[b.target], &b, sizeof b)) { S.blend[b.target] = b; g_pipe_gen++; } break; }
+            case 1: if (memcmp(&S.color, s->bytes, sizeof S.color)) { memcpy(&S.color, s->bytes, sizeof S.color); g_pipe_gen++; } break;
+            case 2: { chmask_st mask; memcpy(&mask, s->bytes, sizeof mask); if (S.chmask.mask != mask.mask) { bind_chmask(mask.mask); g_pipe_gen++; } break; }
+            case 3: if (memcmp(&S.ms, s->bytes, sizeof S.ms)) { memcpy(&S.ms, s->bytes, sizeof S.ms); g_pipe_gen++; } break;
+            case 4: if (memcmp(&S.poly, s->bytes, sizeof S.poly)) { memcpy(&S.poly, s->bytes, sizeof S.poly); g_pipe_gen++; } break;
+            case 5: if (memcmp(&S.ds, s->bytes, sizeof S.ds)) { memcpy(&S.ds, s->bytes, sizeof S.ds); g_pipe_gen++; } break;
             }
             break; }
-        case OP_BIND_VATTR: { const p_bind_vattr *v = (const p_bind_vattr *)a; memset(S.vattr, 0, sizeof S.vattr); for (int i = 0; i < v->n && i < 16; i++) S.vattr[v->first + i] = v->st[i]; break; }
-        case OP_BIND_VSTREAM: { const p_bind_vstream *v = (const p_bind_vstream *)a; for (int i = 0; i < v->n && v->first + i < 16; i++) S.vstream[v->first + i] = v->st[i]; break; }
-        case OP_BIND_VBUF: { const p_bind_vbuf *v = (const p_bind_vbuf *)a; for (int i = 0; i < v->n && v->first + i < 16; i++) S.vbuf[v->first + i] = v->r[i]; break; }
-        case OP_BIND_UBO: { const p_bind_buf *b = (const p_bind_buf *)a; if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 16 && memcmp(&S.ubo[b->stage][b->index], b, sizeof *b)) { S.ubo[b->stage][b->index] = *b; g_ubo_gen[b->stage]++; } break; }
-        case OP_BIND_SSBO: { const p_bind_buf *b = (const p_bind_buf *)a; if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 16 && memcmp(&S.ssbo[b->stage][b->index], b, sizeof *b)) { S.ssbo[b->stage][b->index] = *b; g_bind_gen[b->stage]++; } break; }
+        case OP_BIND_VATTR: { const p_bind_vattr *v = (const p_bind_vattr *)a; uint32_t nw[16] = {0}; for (int i = 0; i < v->n && v->first + i < 16; i++) nw[v->first + i] = v->st[i];
+            if (memcmp(S.vattr, nw, sizeof nw)) { memcpy(S.vattr, nw, sizeof nw); g_pipe_gen++; } break; }
+        case OP_BIND_VSTREAM: { const p_bind_vstream *v = (const p_bind_vstream *)a; for (int i = 0; i < v->n && v->first + i < 16; i++) if (memcmp(&S.vstream[v->first + i], &v->st[i], sizeof v->st[i])) { S.vstream[v->first + i] = v->st[i]; g_pipe_gen++; } break; }
+        case OP_BIND_VBUF: { const p_bind_vbuf *v = (const p_bind_vbuf *)a; for (int i = 0; i < v->n && v->first + i < 16; i++) { int was0 = !S.vbuf[v->first + i].address, now0 = !v->r[i].address; S.vbuf[v->first + i] = v->r[i]; if (was0 != now0) g_pipe_gen++; } break; }
+        case OP_BIND_UBO: { const p_bind_buf *b = (const p_bind_buf *)a; if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 16 && memcmp(&S.ubo[b->stage][b->index], b, sizeof *b)) { S.ubo[b->stage][b->index] = *b; g_ubo_gen[b->stage]++; g_ubo_slot_gen[b->stage][b->index]++; } break; }
+        case OP_BIND_SSBO: { const p_bind_buf *b = (const p_bind_buf *)a; if (b->stage >= 0 && b->stage < 6 && b->index >= 0 && b->index < 16 && memcmp(&S.ssbo[b->stage][b->index], b, sizeof *b)) { S.ssbo[b->stage][b->index] = *b; g_bind_gen[b->stage]++; g_ssbo_gen[b->stage]++; } break; }
         case OP_BIND_TEX: case OP_BIND_SAMP: case OP_BIND_IMG: case OP_BIND_TEX1: bind_handles_rec(h.op, a); break;
         case OP_STENCIL: { const p_stencil *s = (const p_stencil *)a;
-            for (int f = 0; f < 2; f++) if (s->face & (1 << f)) { if (s->which == 0) S.smask[f] = s->value_mask; else if (s->which == 1) S.swmask[f] = s->mask; else S.sref[f] = s->ref; }
+            for (int f = 0; f < 2; f++) if (s->face & (1 << f)) {
+                if (s->which == 0) { if (S.smask[f] != s->value_mask) { S.smask[f] = s->value_mask; g_dyn_dirty |= DYN_SM; } }
+                else if (s->which == 1) { if (S.swmask[f] != s->mask) { S.swmask[f] = s->mask; g_dyn_dirty |= DYN_SW; } }
+                else if (S.sref[f] != s->ref) { S.sref[f] = s->ref; g_dyn_dirty |= DYN_SR; }
+            }
             break; }
-        case OP_POLY_OFFSET: S.pofs = *(const p_poly_offset *)a; break;
-        case OP_BLEND_COLOR: memcpy(S.blendc, ((const p_blend_color *)a)->rgba, 16); break;
-        case OP_DEPTH_CLAMP: S.depth_clamp = ((const p_depth_clamp *)a)->on; break;
-        case OP_RAST_DISCARD: S.rast_discard = ((const p_rast_discard *)a)->on; break;
-        case OP_PRIM_RESTART: S.prim_restart = ((const p_prim_restart *)a)->on; break;
+        case OP_POLY_OFFSET: { const p_poly_offset *po = (const p_poly_offset *)a; if (memcmp(&S.pofs, po, sizeof *po)) { S.pofs = *po; g_dyn_dirty |= DYN_PO; } break; }
+        case OP_BLEND_COLOR: { const float *bc = ((const p_blend_color *)a)->rgba; if (memcmp(S.blendc, bc, 16)) { memcpy(S.blendc, bc, 16); g_dyn_dirty |= DYN_BC; } break; }
+        case OP_DEPTH_CLAMP: { int on = ((const p_depth_clamp *)a)->on; if (S.depth_clamp != on) { S.depth_clamp = on; g_pipe_gen++; } break; }
+        case OP_RAST_DISCARD: { int on = ((const p_rast_discard *)a)->on; if (S.rast_discard != on) { S.rast_discard = on; g_pipe_gen++; g_dyn_dirty |= DYN_RAST; } break; }
+        case OP_PRIM_RESTART: { int on = ((const p_prim_restart *)a)->on; if (S.prim_restart != on) { S.prim_restart = on; g_pipe_gen++; } break; }
         case OP_DRAW: { if (g_rc_skip) break; p_draw t; const p_draw *d = draw_rec(a, h.size, &t); uint64_t before = g_vkst.draws; draw(d);
             pixel_history_record(3, g_draw_i - 1, g_vkst.draws != before, d->count, d->instances, 0, d->first); break; }
         case OP_DRAW_IDX: { if (g_rc_skip) break; p_draw_idx t; const p_draw_idx *d = draw_idx_rec(a, h.size, &t); uint64_t before = g_vkst.draws; draw_idx(d);
@@ -157,7 +162,7 @@ static void exec_ops(const uint8_t *p) {
             int32_t bits = *(const int32_t *)a;
             if (g_x_listpasses) VKLOG("    barrier %#x%s", bits, g_order_keep && S.pass_open == 1 && !(bits & ~0x7) ? " (order only: decided at the next draw)" : "");
             if (g_order_keep && S.pass_open == 1 && !(bits & ~0x7)) { g_order_pending = 1; break; }   // (g_order_keep)
-            vk_end_pass(); vk_img_barrier_all(vk_cmd()); g_order_pending = 0; break; }
+            vk_end_pass(); vk_img_barrier_dedup(vk_cmd()); g_order_pending = 0; break; }
         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: {   // bound handles were rebased when recorded (hle_nvn.c bind_handles); handles read from memory are rebased by these (mem_handle)
             const p_set_pool *sp = (const p_set_pool *)a; int base = sp->pool ? nvn_dpool_base(sp->pool, h.op == OP_SET_TEX_POOL) : 0;
             if (h.op == OP_SET_TEX_POOL) g_pool_tex_base = base; else g_pool_samp_base = base;
@@ -171,7 +176,7 @@ static void exec_ops(const uint8_t *p) {
         case OP_DRAW_TF: if (!g_rc_skip) draw_tf((const p_draw_tf *)a); break;
         case OP_TF_BIND: { const p_tf_bind *b = (const p_tf_bind *)a; if (b->index >= 0 && b->index < 4) g_tf[b->index] = *b; break; }
         case OP_TF_STATE: if (!V.has_xfb) VKRED_ONCE(80, "transform feedback: the device has none, its draws write nothing"); tf_state((const p_tf_state *)a); break;
-        case OP_VP_SWIZZLE: { const p_vp_swizzle *b = (const p_vp_swizzle *)a; memcpy(S.vp_sw[b->first], b->sw, 4 * (size_t)b->n); break; }
+        case OP_VP_SWIZZLE: { const p_vp_swizzle *b = (const p_vp_swizzle *)a; if (memcmp(S.vp_sw[b->first], b->sw, 4 * (size_t)b->n)) { memcpy(S.vp_sw[b->first], b->sw, 4 * (size_t)b->n); g_dyn_dirty |= DYN_VP; } break; }
         default: VKRED_ONCE(82, "unknown record op %u", h.op); break;
         }
         p += h.size;

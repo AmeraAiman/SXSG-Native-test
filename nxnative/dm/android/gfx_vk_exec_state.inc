@@ -15,6 +15,20 @@ static struct {
     VkPipeline bound_pipe; int rp_pass;   // rp_pass: the open pass began with vkCmdBeginRenderPass
 } S;
 static p_tf_bind g_tf[4]; static uint64_t g_tf_off[4]; static int g_tf_on, g_tf_in_pass; static uint32_t g_tf_verts;   // transform feedback: buffers, bytes written into each, capture on, a capture in the open pass (xfb_begin), vertices captured since Begin
+enum { DYN_VP = 1, DYN_SC = 2, DYN_BC = 4, DYN_SM = 8, DYN_SW = 16, DYN_SR = 32, DYN_PO = 64, DYN_RAST = 128, DYN_ALL = 0xffu };
+static uint32_t g_dyn_dirty = DYN_ALL;
+static uint64_t g_pipe_gen = 1;
+static struct {
+    uint64_t pipe_gen, epoch, um[3], im[3];
+    int prim, indexed;
+    VkPipeline pipe;
+    VkPipelineLayout layout;
+    int nsets;
+    VkDescriptorSetLayout dsl[5];
+    uint32_t nbind;
+    uint8_t binds[17];
+    uint8_t raster_discard;
+} g_pfast;
 static int g_depth_zero = 1, g_lower_left;
 void mtl_set_depth_zero(int on) { g_depth_zero = on; }
 void mtl_set_origin_lower_left(int on) { g_lower_left = on; }

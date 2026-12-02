@@ -150,6 +150,110 @@ def mshd_shaders(d, label):
     if len(out) % 2: red(f'{label} MSHD: {len(out)} stages, not in pairs')
     return out
 
+def needle_shaders(d, label):
+    """Hedgehog Engine Needle shader payloads contain validated NVN control/code pairs."""
+    out, p = [], 0
+    while True:
+        c = d.find(CTL_MAGIC, p)
+        if c < 0: break
+        p = c + 4
+        if c + 0x708 > len(d): continue
+        nctl = struct.unpack_from('<I', d, c + 0x20)[0]
+        ncode = struct.unpack_from('<I', d, c + 0x704)[0]
+        end = c + nctl + ncode
+        if not 0x760 <= nctl <= 0x880 or end > len(d): continue
+        ctl, code = d[c:c + nctl], d[c + nctl:end]
+        st = 'cs' if code[:4] == CS_MAGIC else sph_stage(code) if code[:4] == GFX_MAGIC else None
+        if not st or check(label, st, ctl, code): continue
+        out.append((f'{label}#HNSH@{c:#x}', st, ctl, code))
+        p = end
+    return out
+
+def pacx_v405_root(d, label):
+    """Decode the LZ4 root of a little-endian PACx 4.0.5 archive."""
+    import lz4.block
+    if len(d) < 0x30 or d[:4] != b'PACx' or d[4:7] != b'405' or d[7:8] != b'L':
+        red(f'{label}: unsupported PACx header (expected little-endian 4.0.5)')
+    root, csize, usize = struct.unpack_from('<III', d, 0x10)
+    flags = struct.unpack_from('<H', d, 0x1e)[0]
+    if not root or root + csize > len(d) or not usize: red(f'{label}: PACx root range is invalid')
+    if csize == usize: return d[root:root + csize]
+    if not flags & 0x200: red(f'{label}: compressed PACx root is not LZ4')
+    parents, chunk_size, _, _ = struct.unpack_from('<4I', d, 0x20)
+    chunk_table = 0x30 + parents
+    if chunk_table + chunk_size > len(d) or chunk_size < 4: red(f'{label}: PACx root chunk table is out of bounds')
+    count = struct.unpack_from('<I', d, chunk_table)[0]
+    if 4 + count * 8 > chunk_size: red(f'{label}: PACx root chunk table is truncated')
+    out = bytearray(); pos = root
+    for i in range(count):
+        packed, raw = struct.unpack_from('<II', d, chunk_table + 4 + i * 8)
+        if not packed or pos + packed > len(d): red(f'{label}: PACx root chunk {i} is out of bounds')
+        try: part = lz4.block.decompress(d[pos:pos + packed], uncompressed_size=raw)
+        except Exception as e: red(f'{label}: PACx root chunk {i} failed to decompress ({e})')
+        if len(part) != raw: red(f'{label}: PACx root chunk {i} has the wrong decoded size')
+        out.extend(part); pos += packed
+    if len(out) != usize or pos != root + csize: red(f'{label}: PACx root decoded size does not match its header')
+    return bytes(out)
+
+def pacx_v405_contents(root, container, label, depth=0):
+    """Yield file payloads and recurse into V405 embedded split tables."""
+    import lz4.block
+    if depth > 8: red(f'{label}: PACx split nesting exceeds eight levels')
+    if len(root) < 0x30: red(f'{label}: PACx root is truncated')
+    trees, dep_size, entries_size, _, _, _ = struct.unpack_from('<6I', root, 0x10)
+    dep_count = struct.unpack_from('<I', root, 0x2c)[0]
+    if 0x30 + trees > len(root): red(f'{label}: PACx type tree is out of bounds')
+    type_count, _, type_nodes, _ = struct.unpack_from('<IIQQ', root, 0x30)
+    if type_count > 100000 or type_nodes + type_count * 0x28 > len(root): red(f'{label}: PACx type nodes are out of bounds')
+    entries_begin = 0x30 + trees + dep_size
+    if entries_begin + entries_size > len(root): red(f'{label}: PACx data entries are out of bounds')
+    for ti in range(type_count):
+        file_tree = struct.unpack_from('<Q', root, type_nodes + ti * 0x28 + 8)[0]
+        if not file_tree: continue
+        if file_tree + 0x18 > len(root): red(f'{label}: PACx file tree is out of bounds')
+        file_count, _, file_nodes, _ = struct.unpack_from('<IIQQ', root, file_tree)
+        if file_count > 1000000 or file_nodes + file_count * 0x28 > len(root): red(f'{label}: PACx file nodes are out of bounds')
+        for fi in range(file_count):
+            node = file_nodes + fi * 0x28
+            _, entry, _, _, _, _, _, has_data, _ = struct.unpack_from('<QQQiiiHBB', root, node)
+            if not has_data or not entry: continue
+            if entry + 0x30 > len(root): red(f'{label}: PACx data entry is out of bounds')
+            _, size, _, data, _, _, flags, _ = struct.unpack_from('<IIQQQQHh', root, entry)
+            if flags & 1 or not data: continue
+            if data + size > len(root): red(f'{label}: PACx file payload is out of bounds')
+            yield root[data:data + size], f'{label}#type{ti}#file{fi}'
+    if depth or not dep_count or not dep_size: return
+    if len(container) < 0x20: red(f'{label}: PACx container header is truncated')
+    dep = 0x30 + trees
+    if dep + dep_size > len(root): red(f'{label}: PACx dependency table is out of bounds')
+    count, entries = struct.unpack_from('<QQ', root, dep)
+    if count != dep_count or entries + count * 0x20 > len(root): red(f'{label}: PACx dependency entries are out of bounds')
+    for i in range(count):
+        packed, raw, data_pos, chunk_count, chunk_ptr = struct.unpack_from('<IIIIQ', root, entries + i * 0x20 + 8)
+        if not raw or data_pos > len(container) or data_pos + packed > len(container): red(f'{label}: PACx split {i} range is out of bounds')
+        if packed == raw:
+            split = bytes(container[data_pos:data_pos + raw])
+        else:
+            if not (struct.unpack_from('<H', container, 0x1e)[0] & 0x200): red(f'{label}: PACx split compression is not LZ4')
+            if not chunk_count or chunk_ptr + chunk_count * 8 > len(root): red(f'{label}: PACx split {i} chunk table is out of bounds')
+            split_buf = bytearray(); pos = data_pos
+            for j in range(chunk_count):
+                csize, usize = struct.unpack_from('<II', root, chunk_ptr + j * 8)
+                if not csize or pos + csize > len(container): red(f'{label}: PACx split {i} chunk {j} is out of bounds')
+                try: part = lz4.block.decompress(container[pos:pos + csize], uncompressed_size=usize)
+                except Exception as e: red(f'{label}: PACx split {i} chunk {j} failed to decompress ({e})')
+                if len(part) != usize: red(f'{label}: PACx split {i} chunk {j} has the wrong decoded size')
+                split_buf.extend(part); pos += csize
+            if len(split_buf) != raw or pos != data_pos + packed: red(f'{label}: PACx split {i} decoded size does not match its header')
+            split = bytes(split_buf)
+        yield from pacx_v405_contents(split, container, f'{label}#split{i}', depth + 1)
+
+def pacx_v405_members(d, label):
+    """Yield payloads from a PACx V405 root and all embedded LZ4 split archives."""
+    root = pacx_v405_root(d, label)
+    if len(root) < 0x30 or root[4:7] != b'405' or root[7:8] != b'L': red(f'{label}: decompressed PACx root header is invalid')
+    yield from pacx_v405_contents(root, d, label)
+
 def glslc_stage(ctl, code):
     """A GLSLC output's stage, from its code area's header (graphics: the SPH's stage bits), or compute when the code has no header and the control's thread group (+0x748) is filled"""
     headerless_cs = code[:4] not in (CS_MAGIC, GFX_MAGIC) and len(ctl) >= 0x754 and all(struct.unpack_from('<3I', ctl, 0x748))
@@ -177,6 +281,37 @@ def glslc_program(d, h, size, label):
     sts = [glslc_stage(ctl, code) for ctl, code in secs]
     if len(secs) < 2 or len(set(sts)) < len(sts) or any(not st or check(label, st, ctl, code) for st, (ctl, code) in zip(sts, secs)): return []
     return [(f'{label}#GLSLC@{h:#x}#var', st, ctl, code) for st, (ctl, code) in zip(sts, secs)]
+
+def nx64_ar_shaders(d, label, out):
+    """Sonic Generations Program 1's NX64 shader archives (.ar.00/.01…): 0x10-byte header, then records with entry/data sizes and an embedded GLSLC resource name."""
+    pos = 0x10
+    while pos + 0x14 <= len(d):
+        entry_size, data_size, data_off, _, _ = struct.unpack_from('<5I', d, pos)
+        if entry_size == 0: break
+        if entry_size < 0x14 or pos + entry_size > len(d):
+            raise ValueError(f'{label}: invalid NX64 archive entry size {entry_size:#x} at {pos:#x}')
+        if data_off < 0x14 or data_off > entry_size or data_size > entry_size - data_off:
+            raise ValueError(f'{label}: invalid NX64 member range at {pos:#x} (offset {data_off:#x}, size {data_size:#x}, entry {entry_size:#x})')
+        name = d[pos + 0x14:pos + data_off].split(b'\0', 1)[0].decode('utf-8', errors='replace')
+        if name.endswith(('.wpu', '.wvu', '.vertexshader', '.pixelshader')):
+            member = d[pos + data_off:pos + data_off + data_size]
+            start = 0
+            while True:
+                c = member.find(CTL_MAGIC, start)
+                if c < 0: break
+                start = c + 4
+                if c + 0x708 > len(member): continue
+                nctl, ncode = struct.unpack_from('<I', member, c + 0x20)[0], struct.unpack_from('<I', member, c + 0x704)[0]
+                if nctl < 0x760 or nctl & 3 or ncode < 4 or nctl > len(member) - c: continue
+                for cp in (c + nctl, (c + nctl + 15) & ~15):
+                    if cp > len(member) or ncode > len(member) - cp: continue
+                    ctl, code = member[c:c + nctl], member[cp:cp + ncode]
+                    st = glslc_stage(ctl, code)
+                    if st and not check(f'{label}#{name}', st, ctl, code):
+                        out.append((f'{label}#{name}@{pos:#x}', st, ctl, code))
+                        break
+        pos += entry_size
+
 
 def glslc_shaders(d, label, need=True):
     """GLSLC compiler outputs (838 in 13 Sentinels' main read-only segment, one stage each): from the magic 0x19866891, +0x44 = the whole output's length; an output of one stage holds exactly one control section with the code area right after it (control +0x20 = control length),
@@ -1385,6 +1520,8 @@ def unity_shaders(d, label, out, trees):
         out.extend(unity_compute(x, f'{label}{":" + node if node else ""}', trees))
 
 def scan_blob(d, label, out):
+    if b'HHNEEDLE' in d and b'HNSHV002' in d:
+        out.extend(needle_shaders(d, label)); return
     if d[:4] == b'Yaz0': d = yaz0(d)
     if d[:4] == b'SARC':
         for nm, m in sarc_members(d): scan_blob(m, f'{label}/{nm}', out)
@@ -1679,6 +1816,17 @@ def scan_file(args):
         return rel, uniq_keys(found), var_pairs(found), trees
     if head[:8] == GFPAK:   # a Game Freak archive (gfpak_members): each entry scanned as a file of its own (the shaders are BNSH entries)
         for nm, m in gfpak_members(open(path, 'rb').read(), '/' + rel): scan_blob(m, f'/{rel}{nm}', found)
+        return rel, uniq_keys(found), var_pairs(found), trees
+    if head[:8] == b'PACx405L':
+        d = open(path, 'rb').read()
+        for member, member_label in pacx_v405_members(d, '/' + rel):
+            if b'HHNEEDLE' in member and b'HNSHV002' in member:
+                found.extend(needle_shaders(member, member_label))
+            else:
+                scan_blob(member, member_label, found)
+        return rel, uniq_keys(found), var_pairs(found), trees
+    if os.path.basename(path).startswith('shader_nx64_release') and re.search(r'\.ar\.\d+$', path):
+        nx64_ar_shaders(open(path, 'rb').read(), '/' + rel, found)
         return rel, uniq_keys(found), var_pairs(found), trees
     d = unzs(path) if head[:4] == ZSTD_MAGIC else open(path, 'rb').read()   # by the magic: Paper Mario: The Thousand-Year Door names its zstd files .zst (8,726, its shaders among them)
     if head[4:5] == b'\x78' and path.endswith('.gz') and (z := gust_gz(d)) is not None: d = z   # Gust's chunked zlib, before the shader prefilter

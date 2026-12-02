@@ -245,7 +245,31 @@ static int gs_split_draw(int prim, uint64_t indirect, uint64_t ibuf, uint64_t in
     if (!gs || (S.sh[1] && (S.sh[1]->in_locs & ~gs->out_locs))) return 0;
     return vk_shader_gs_split_ready(gs) && gs_split_inputs_safe(gs, ibuf, in);
 }
+static int shadow_skip_ssss_draw(void) {
+    if ((DM_GAME_PROGRAM_ID & ~0xfffull) != 0x01005EA01C0FC000ull) return 0;
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("DM_SXS_FAST_SSSS"); on = !(e && !strcmp(e, "0")); }
+    if (!on) return 0;
+    extern int g_vk_sxs_ssss_patched;
+    if (__atomic_load_n(&g_vk_sxs_ssss_patched, __ATOMIC_RELAXED) <= 0) return 0;
+    if (!S.sh[0] || !S.sh[1] || S.sh[0]->key != 0x70fb453fb1b04d2full) return 0;
+    static const uint64_t blur_fs[] = {
+        0x5466f3f6fd47c9c0ull, 0x9ae6ecad547ee35dull, 0xb94b6a005815d8ceull, 0x8b0743cfd2913773ull,
+        0x7fb90836a5512423ull, 0xf6b54d7267a8a5daull, 0x1383efe48a5eae8aull, 0x2290d6b57e6cf372ull,
+        0x03515fe66cddb238ull, 0x27b75d13c7d168e0ull
+    };
+    uint64_t fk = S.sh[1]->key;
+    for (size_t i = 0; i < sizeof blur_fs / sizeof blur_fs[0]; i++) {
+        if (fk == blur_fs[i]) {
+            static int logged;
+            if (!logged) { logged = 1; VKLOG("Shadow fast SSSS: skipping fullscreen blur pass (fs %016llx)", (unsigned long long)fk); }
+            return 1;
+        }
+    }
+    return 0;
+}
 static void draw(const p_draw *d) {
+    if (shadow_skip_ssss_draw()) return;
     graphics_updates_ready();
     graphics_cpu_ready();
     if (gs_split_draw(d->prim, d->ind, 0, 0)) {
@@ -301,6 +325,7 @@ static void draw(const p_draw *d) {
     if (!(dbg_draw() & 1) && g_ok) { int xf = xfb_begin(cb); vkCmdDraw(cb, (uint32_t)d->count, inst, (uint32_t)d->first, (uint32_t)d->base_instance); if (xf) xfb_end(cb, prim, (uint32_t)d->count, inst, xf); }
 }
 static void draw_idx(const p_draw_idx *d) {
+    if (shadow_skip_ssss_draw()) return;
     graphics_updates_ready();
     graphics_cpu_ready();
     uint64_t index_bytes = (uint64_t)(uint32_t)d->count * (d->itype == 0 ? 1u : d->itype == 1 ? 2u : 4u);
@@ -330,9 +355,26 @@ static void draw_idx(const p_draw_idx *d) {
     if (g_var_now == 11) g_ok = 0;
     VkIndexType it = d->itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : d->itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     uint32_t isz = d->itype == 0 ? 1 : d->itype == 1 ? 2 : 4;
-    VkBuffer ib; VkDeviceSize io;
-    if (!vk_buf_at(d->ibuf, 1, &ib, &io)) { VKRED_ONCE(56, "index buffer outside the memory pools"); return; }
-    if (!d->ind) { vkpool_t *ip = vk_pool_of(d->ibuf, 1); uint64_t in = (uint64_t)d->count * isz; if (ip && d->ibuf + in > ip->hi && ip->hi < ip->end) vk_cross(3, d->ibuf, in, ip); }
+    VkBuffer ib = VK_NULL_HANDLE; VkDeviceSize io = 0; int u8_widened = 0;
+    if (d->itype == 0 && !V.has_u8 && !d->ind && prim != 7 && d->count > 0 && (uint32_t)d->count <= (16u << 20)) {
+        if (vk_pool_of(d->ibuf, 1)) {
+            uint32_t cnt = (uint32_t)d->count;
+            uint8_t *src8 = malloc(cnt);
+            uint16_t *dst16 = src8 ? vk_scratch((VkDeviceSize)cnt * 2, 4, &ib, &io) : NULL;
+            if (src8 && dst16) {
+                vk_ubd_read(d->ibuf, cnt, src8);
+                for (uint32_t i = 0; i < cnt; i++) dst16[i] = src8[i];
+                it = VK_INDEX_TYPE_UINT16; isz = 2; u8_widened = 1;
+                { static int logged; if (!logged++) VKLOG("uint8 index draw widened to uint16 (%u indices)", cnt); }
+            }
+            free(src8);
+        }
+    }
+    if (!u8_widened) {
+        vkpool_t *ip = NULL;
+        if (!vk_buf_pool_at(d->ibuf, 1, &ib, &io, &ip)) { VKRED_ONCE(56, "index buffer outside the memory pools"); return; }
+        if (!d->ind && ip) { uint64_t in = (uint64_t)d->count * isz; if (d->ibuf + in > ip->hi && ip->hi < ip->end) vk_cross(3, d->ibuf, in, ip); }
+    }
     if (g_ubolog_key && S.sh[0] && S.sh[0]->key == g_ubolog_key && g_ubolog_n > 0) {   // DM_VK_UBO_LOG: the index data the draw reads (CPU view at replay)
         const uint8_t *ix = (const uint8_t *)(uintptr_t)d->ibuf; uint64_t h = 1469598103934665603ull; uint32_t mn = ~0u, mx = 0;
         for (uint32_t i = 0; i < (uint32_t)d->count; i++) { uint32_t v = isz == 1 ? ix[i] : isz == 2 ? ((const uint16_t *)ix)[i] : ((const uint32_t *)ix)[i]; h = (h ^ v) * 1099511628211ull; if (v < mn) mn = v; if (v > mx) mx = v; }
@@ -458,7 +500,7 @@ static void dispatch(const p_dispatch *d) {
     }
     else vkCmdDispatch(cb, (uint32_t)d->x, (uint32_t)d->y, (uint32_t)d->z);
     vk_pass_ts(1, (uint32_t)d->x, (uint32_t)d->y, PT_DISPATCH, (uint32_t)d->z);
-    if (!g_x_nodispbar) vk_img_barrier_all(cb);   // DM_VK_X_NODISPBAR=1 (live, a cost measurement that may draw wrong): no barrier after the dispatch
+    if (!g_x_nodispbar) vk_img_barrier_all(cb); else vk_barrier_dirty();   // DM_VK_X_NODISPBAR=1 (live, a cost measurement that may draw wrong): no barrier after the dispatch
     if (crumbs_on()) { crumb_t *c = crumb_cur(); if (c->n < 8) { c->k[c->n][0] = 0; c->k[c->n][1] = 0; c->k[c->n][2] = cs->key; c->n++; } crumb_mark(1); }
     if (g_x_tracepass == -2 || mdi_log_now()) {   // (DM_VK_TRACE_PASS=-2 lists the dispatches too, with their storage buffers: the addresses for a DM_CTL memdump)
         char sb[512]; int o = 0; for (int r = 0; r < 16 && o < (int)sizeof sb - 40; r++) if (S.ssbo[5][r].addr) o += snprintf(sb + o, sizeof sb - (size_t)o, " s%d %#llx+%#llx", r, (unsigned long long)S.ssbo[5][r].addr, (unsigned long long)S.ssbo[5][r].size);
