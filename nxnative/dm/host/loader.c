@@ -644,8 +644,6 @@ static int game_code_apply_words(game_code_word *w, unsigned n, int fps) {
     return ok;
 }
 
-static uint8_t *g_sonic_main_base;
-static size_t g_sonic_main_size;
 // Live target frame period for Sonic v0's main loop wait (initialized to stock 30 fps 0.031746f).
 static _Atomic uint32_t g_sonic_target_dt_bits = 0x3d020821u;
 
@@ -653,255 +651,6 @@ static uint32_t sonic_f32_bits(float v) {
     uint32_t u;
     memcpy(&u, &v, sizeof u);
     return u;
-}
-
-static uint64_t sonic_vtable_off(const void *obj) {
-    if ((uintptr_t)obj <= 0x100000 || !g_sonic_main_base || !g_sonic_main_size) return 0;
-    uint64_t vt = *(const uint64_t *)obj;
-    uintptr_t b = (uintptr_t)g_sonic_main_base;
-    return (vt >= b && vt < b + g_sonic_main_size) ? (uint64_t)(vt - b) : 0;
-}
-
-static const void *sonic_sm_state_ptr(const uint8_t *sm_base) {
-    if ((uintptr_t)sm_base <= 0x100000) return NULL;
-    const uint8_t *node = *(const uint8_t *const *)(sm_base + 0xa0);
-    if ((uintptr_t)node <= 0x100000) return NULL;
-    if (sonic_vtable_off(node)) return node;
-    const void *st = *(const void *const *)(node + 0x28);
-    if (sonic_vtable_off(st)) return st;
-    const uint8_t *par = *(const uint8_t *const *)(node + 0x18);
-    if ((uintptr_t)par > 0x100000) {
-        st = *(const void *const *)(par + 0x28);
-        if (sonic_vtable_off(st)) return st;
-    }
-    return NULL;
-}
-
-typedef struct {
-    float ppos[3];
-    float vel[3];
-    int g;
-    uint32_t seq;
-} sonic_player_snap_t;
-static sonic_player_snap_t g_sonic_psnap;
-
-static void sonic_diag_player_cache(void *player_, void *info_) {
-    (void)info_;
-    if ((uintptr_t)player_ <= 0x100000) return;
-    const uint8_t *ctx = *(const uint8_t *const *)((const uint8_t *)player_ + 0x128);
-    if ((uintptr_t)ctx <= 0x100000) return;
-    const uint8_t *mat = *(const uint8_t *const *)(ctx + 0x8);
-    if ((uintptr_t)mat <= 0x100000) return;
-    memcpy(g_sonic_psnap.ppos, mat + 0xb0, sizeof g_sonic_psnap.ppos);
-    memcpy(g_sonic_psnap.vel, ctx + 0x300, sizeof g_sonic_psnap.vel);
-    g_sonic_psnap.g = *(const uint8_t *)(ctx + 0x3d0) ? 1 : 0;
-    g_sonic_psnap.seq++;
-}
-
-typedef struct {
-    uint32_t f;
-    float dt;
-    uint64_t st;
-    uint64_t sub;
-    uint32_t dseq;
-    int prx;
-    float eye[3];
-    float tgt[3];
-    float ppos[3];
-    float vel[3];
-    int g;
-    float ejerk;
-    float tjerk;
-} sonic_cam_rec_t;
-
-static float sonic_vec3_dist(const float a[3], const float b[3]) {
-    float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
-    return sqrtf(dx * dx + dy * dy + dz * dz);
-}
-
-static void sonic_diag_camera(void *cam_, void *info_) {
-    if ((uintptr_t)cam_ <= 0x100000 || (uintptr_t)info_ <= 0x100000) return;
-    const uint8_t *cam = (const uint8_t *)cam_;
-    if (*(const uint32_t *)(cam + 0x190) == 0) return;
-    float dt = *(const float *)info_;
-    const void *st_ptr = sonic_sm_state_ptr(cam + 0x120);
-    uint64_t st = sonic_vtable_off(st_ptr);
-    uint64_t sub = 0;
-    if (st == 0x2c07160u && st_ptr) {
-        const void *inner = *(const void *const *)((const uint8_t *)st_ptr + 0x118);
-        sub = sonic_vtable_off(inner);
-    }
-    const float *eye = (const float *)(cam + 0x2e0);
-    const float *tgt = (const float *)(cam + 0x2f0);
-    (void)*(const float *)(cam + 0x4fc);
-    int prx = (*(const void *const *)(cam + 0x538) != NULL && *(const float *)(cam + 0x548) > 0.0f) ? 1 : 0;
-    sonic_player_snap_t ps = g_sonic_psnap;
-
-    static uint32_t f, win_n, sum_lines, prev_pseq;
-    static float dt_min = 1e9f, dt_max = 0.0f, dt_sum = 0.0f;
-    static float prev_eye[3], prev_tgt[3], prev_ppos[3];
-    static float prev_de[3], prev_dtg[3], prev_dp[3];
-    static float prev_vy;
-    static int prev_valid, prev_d_valid, prev_vy_valid;
-    static uint32_t cut_skip, steady_n;
-    static uint32_t mv_cnt, dseq_bad, erev[3], trev[3], prev[3], vyr_cnt, prx_cnt;
-    static float max_ejerk, max_tjerk;
-    static uint64_t seen_st[6];
-    static unsigned n_seen_st;
-    static uint32_t snap_rem, jit_rem, jit_cd, jit_bursts;
-    static sonic_cam_rec_t ring[10];
-    static uint32_t ring_idx;
-
-    f++;
-    uint32_t dseq = ps.seq - prev_pseq;
-    prev_pseq = ps.seq;
-    if (dt < dt_min) dt_min = dt;
-    if (dt > dt_max) dt_max = dt;
-    dt_sum += dt;
-    win_n++;
-    if (prx) prx_cnt++;
-    if (jit_cd > 0) jit_cd--;
-
-    float de[3] = {0}, dtg[3] = {0}, dp[3] = {0};
-    float de_len = 0.0f, dtg_len = 0.0f, dp_len = 0.0f;
-    float ejerk = 0.0f, tjerk = 0.0f;
-
-    if (!prev_valid) {
-        cut_skip = 20;
-        steady_n = 0;
-        prev_d_valid = 0;
-        prev_valid = 1;
-    } else {
-        for (int i = 0; i < 3; i++) {
-            de[i] = eye[i] - prev_eye[i];
-            dtg[i] = tgt[i] - prev_tgt[i];
-            dp[i] = ps.ppos[i] - prev_ppos[i];
-        }
-        de_len = sqrtf(de[0] * de[0] + de[1] * de[1] + de[2] * de[2]);
-        dtg_len = sqrtf(dtg[0] * dtg[0] + dtg[1] * dtg[1] + dtg[2] * dtg[2]);
-        dp_len = sqrtf(dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2]);
-
-        if (de_len > 2.5f || dtg_len > 2.5f || dp_len > 2.5f) {
-            cut_skip = 20;
-            steady_n = 0;
-            prev_d_valid = 0;
-        } else if (cut_skip > 0) {
-            cut_skip--;
-        } else {
-            if (prev_d_valid) {
-                ejerk = sonic_vec3_dist(de, prev_de);
-                tjerk = sonic_vec3_dist(dtg, prev_dtg);
-                if (de_len > 0.005f) {
-                    mv_cnt++;
-                    if (dseq != 1) dseq_bad++;
-                    if (ejerk > max_ejerk) max_ejerk = ejerk;
-                    if (tjerk > max_tjerk) max_tjerk = tjerk;
-                    for (int i = 0; i < 3; i++) {
-                        if (de[i] * prev_de[i] < -1e-6f) erev[i]++;
-                        if (dtg[i] * prev_dtg[i] < -1e-6f) trev[i]++;
-                        if (dp[i] * prev_dp[i] < -1e-6f) prev[i]++;
-                    }
-                }
-                if (prev_vy_valid && ps.g == 1 && prev_vy < -1.0f && ps.vel[1] > -0.5f) {
-                    vyr_cnt++;
-                }
-            }
-            if (dp_len > 0.01f && dp_len < 1.5f && de_len > 0.005f && de_len < 1.5f) {
-                steady_n++;
-            } else {
-                steady_n = 0;
-            }
-            memcpy(prev_de, de, sizeof de);
-            memcpy(prev_dtg, dtg, sizeof dtg);
-            memcpy(prev_dp, dp, sizeof dp);
-            prev_d_valid = 1;
-        }
-    }
-
-    memcpy(prev_eye, eye, sizeof prev_eye);
-    memcpy(prev_tgt, tgt, sizeof prev_tgt);
-    memcpy(prev_ppos, ps.ppos, sizeof prev_ppos);
-    prev_vy = ps.vel[1];
-    prev_vy_valid = 1;
-
-    sonic_cam_rec_t rec = {
-        .f = f, .dt = dt, .st = st, .sub = sub, .dseq = dseq, .prx = prx,
-        .eye = {eye[0], eye[1], eye[2]},
-        .tgt = {tgt[0], tgt[1], tgt[2]},
-        .ppos = {ps.ppos[0], ps.ppos[1], ps.ppos[2]},
-        .vel = {ps.vel[0], ps.vel[1], ps.vel[2]},
-        .g = ps.g, .ejerk = ejerk, .tjerk = tjerk,
-    };
-    ring[ring_idx % 10u] = rec;
-    ring_idx++;
-
-    uint64_t st_key = ((st << 24) ^ sub) | (1ULL << 63);
-    if (snap_rem == 0 && jit_rem == 0 && cut_skip == 0 && steady_n >= 10 && n_seen_st < 6) {
-        int seen = 0;
-        for (unsigned i = 0; i < n_seen_st; i++) {
-            if (seen_st[i] == st_key) { seen = 1; break; }
-        }
-        if (!seen) {
-            seen_st[n_seen_st++] = st_key;
-            snap_rem = 35;
-        }
-    }
-
-    if (snap_rem > 0) {
-        LOG("[sonic-snap] f=%u dt=%.5f st=+%lx sub=+%lx ds=%u prx=%d eye=(%.3f,%.3f,%.3f) tgt=(%.3f,%.3f,%.3f) p=(%.3f,%.3f,%.3f) v=(%.2f,%.2f,%.2f) g=%d ej=%.4f tj=%.4f",
-            rec.f, rec.dt, (unsigned long)rec.st, (unsigned long)rec.sub, rec.dseq, rec.prx,
-            rec.eye[0], rec.eye[1], rec.eye[2],
-            rec.tgt[0], rec.tgt[1], rec.tgt[2],
-            rec.ppos[0], rec.ppos[1], rec.ppos[2],
-            rec.vel[0], rec.vel[1], rec.vel[2],
-            rec.g, rec.ejerk, rec.tjerk);
-        snap_rem--;
-    } else if (jit_rem > 0) {
-        LOG("[sonic-jit] f=%u dt=%.5f st=+%lx sub=+%lx ds=%u prx=%d eye=(%.3f,%.3f,%.3f) tgt=(%.3f,%.3f,%.3f) p=(%.3f,%.3f,%.3f) v=(%.2f,%.2f,%.2f) g=%d ej=%.4f tj=%.4f",
-            rec.f, rec.dt, (unsigned long)rec.st, (unsigned long)rec.sub, rec.dseq, rec.prx,
-            rec.eye[0], rec.eye[1], rec.eye[2],
-            rec.tgt[0], rec.tgt[1], rec.tgt[2],
-            rec.ppos[0], rec.ppos[1], rec.ppos[2],
-            rec.vel[0], rec.vel[1], rec.vel[2],
-            rec.g, rec.ejerk, rec.tjerk);
-        jit_rem--;
-    } else if (jit_cd == 0 && jit_bursts < 3 && cut_skip == 0 && steady_n >= 8 && (ejerk > 0.04f || tjerk > 0.04f)) {
-        uint32_t avail = ring_idx < 10u ? ring_idx : 10u;
-        uint32_t flush_n = avail < 8u ? avail : 8u;
-        uint32_t start = ring_idx - flush_n;
-        for (uint32_t i = start; i < ring_idx; i++) {
-            const sonic_cam_rec_t *r = &ring[i % 10u];
-            LOG("[sonic-jit] f=%u dt=%.5f st=+%lx sub=+%lx ds=%u prx=%d eye=(%.3f,%.3f,%.3f) tgt=(%.3f,%.3f,%.3f) p=(%.3f,%.3f,%.3f) v=(%.2f,%.2f,%.2f) g=%d ej=%.4f tj=%.4f",
-                r->f, r->dt, (unsigned long)r->st, (unsigned long)r->sub, r->dseq, r->prx,
-                r->eye[0], r->eye[1], r->eye[2],
-                r->tgt[0], r->tgt[1], r->tgt[2],
-                r->ppos[0], r->ppos[1], r->ppos[2],
-                r->vel[0], r->vel[1], r->vel[2],
-                r->g, r->ejerk, r->tjerk);
-        }
-        jit_rem = 18;
-        jit_bursts++;
-        jit_cd = 360;
-    }
-
-    if (win_n >= 240) {
-        if (sum_lines < 30) {
-            LOG("[sonic-sum] f=%u st=+%lx sub=+%lx mv=%u dsb=%u erev=(%u,%u,%u) trev=(%u,%u,%u) prev=(%u,%u,%u) vyr=%u maxj=(%.4f,%.4f) prx=%u dt=(%.5f,%.5f,%.5f)",
-                f, (unsigned long)st, (unsigned long)sub, mv_cnt, dseq_bad,
-                erev[0], erev[1], erev[2],
-                trev[0], trev[1], trev[2],
-                prev[0], prev[1], prev[2],
-                vyr_cnt, max_ejerk, max_tjerk, prx_cnt,
-                dt_min, dt_sum / (float)win_n, dt_max);
-            sum_lines++;
-        }
-        win_n = 0; dt_min = 1e9f; dt_max = 0.0f; dt_sum = 0.0f;
-        mv_cnt = 0; dseq_bad = 0; vyr_cnt = 0; prx_cnt = 0;
-        max_ejerk = 0.0f; max_tjerk = 0.0f;
-        memset(erev, 0, sizeof erev);
-        memset(trev, 0, sizeof trev);
-        memset(prev, 0, sizeof prev);
-    }
 }
 
 static uint32_t sonic_a64_bl(uint32_t from_off, uint32_t to_off) {
@@ -939,37 +688,7 @@ static int sonic_tramps_install(module_t *main) {
     t1[3] = 0x1e286808u; // fmaxnm s8, s0, s8
     t1[4] = 0xd65f03c0u; // ret
 
-    // T2 at +0x52a9080: wrap CPlayer::UpdateParallel SM call (0x18ad428) to cache player state.
-    uint32_t *t2 = (uint32_t *)(void *)(main->base + 0x52a9080);
-    t2[0]  = 0xa9bf7bfdu; // stp x29, x30, [sp, #-16]!
-    t2[1]  = 0x910003fdu; // mov x29, sp
-    t2[2]  = sonic_a64_bl(0x52a9088u, 0x20a6f40u);
-    t2[3]  = 0xaa1403e0u; // mov x0, x20 (CPlayer *)
-    t2[4]  = 0xaa1303e1u; // mov x1, x19 (SUpdateInfo *)
-    t2[5]  = 0x580000b0u; // ldr x16, .+0x14 (+0x28)
-    t2[6]  = 0xd63f0200u; // blr x16
-    t2[7]  = 0xa8c17bfdu; // ldp x29, x30, [sp], #16
-    t2[8]  = 0xd65f03c0u; // ret
-    t2[9]  = 0xd503201fu; // nop
-    uint64_t p_pl = (uint64_t)(uintptr_t)&sonic_diag_player_cache;
-    memcpy(&t2[10], &p_pl, 8);
-
-    // T3 at +0x52a9100: wrap CCamera::UpdateParallel finalization call (0x07f3588 -> 0x07f4240) to log camera + player state.
-    uint32_t *t3 = (uint32_t *)(void *)(main->base + 0x52a9100);
-    t3[0]  = 0xa9bf7bfdu; // stp x29, x30, [sp, #-16]!
-    t3[1]  = 0x910003fdu; // mov x29, sp
-    t3[2]  = sonic_a64_bl(0x52a9108u, 0x07f4240u);
-    t3[3]  = 0xaa1403e0u; // mov x0, x20 (CCamera *)
-    t3[4]  = 0xaa1303e1u; // mov x1, x19 (SUpdateInfo *)
-    t3[5]  = 0x580000b0u; // ldr x16, .+0x14 (+0x28)
-    t3[6]  = 0xd63f0200u; // blr x16
-    t3[7]  = 0xa8c17bfdu; // ldp x29, x30, [sp], #16
-    t3[8]  = 0xd65f03c0u; // ret
-    t3[9]  = 0xd503201fu; // nop
-    uint64_t p_cam = (uint64_t)(uintptr_t)&sonic_diag_camera;
-    memcpy(&t3[10], &p_cam, 8);
-
-    __builtin___clear_cache((char *)(main->base + 0x52a9000), (char *)(main->base + 0x52a9180));
+    __builtin___clear_cache((char *)(main->base + 0x52a9000), (char *)(main->base + 0x52a9080));
     if (mprotect(page, 0x4000, PROT_READ | PROT_EXEC)) {
         LOG("[RED] [fps] sonic tramps page could not be restored RX");
         return 0;
@@ -1009,8 +728,6 @@ void dm_game_fps_patch(int fps) {
         }
     } else {
         int sonic_v0 = !strcmp(main->build_id, "cf18321e388fe490cdf35e548c70716f");
-        g_sonic_main_base = main->base;
-        g_sonic_main_size = main->size;
         uint32_t dt_bits = fps == 120 ? sonic_f32_bits(0.00818f)
                          : fps == 60  ? sonic_f32_bits(0.01575f)
                                       : 0x3d020821u;
@@ -1108,15 +825,14 @@ void dm_game_fps_patch(int fps) {
             }
             //    - CPathController::StepAlongPath (0x01890bb0): 1-frame step <= 0.001f (0x3a83126f) aborts path
             //      movement with 0 displacement, causing Posture2DCommon to wipe v_x to 0 at 120 FPS (7*dt^2 = 0.000486m).
-            //      Lower both thresholds from 0.001f to 1e-5f (0x3727c5ac) at 120 FPS.
+            //      Lower ONLY the entry guard at 0x01890d28/2c from 0.001f to 1e-5f (0x3727c5ac) at 120 FPS.
+            //      Do NOT lower the loop termination threshold at 0x01890da4/a8: it must remain stock 0.001f,
+            //      otherwise large world coordinates in Modern Sonic stages cause float32 ULP quantization
+            //      (delta_pos rounding to 0) and an unbounded infinite loop in CPathController::StepAlongPath.
             words[n++] = (game_code_word){main, 0x01890d28u, fps == 120 ? 0x5298b589u : 0x52824de9u,
                 {0x52824de9u, 0x5298b589u}};
             words[n++] = (game_code_word){main, 0x01890d2cu, fps == 120 ? 0x72a6e4e9u : 0x72a75069u,
                 {0x72a75069u, 0x72a6e4e9u}};
-            words[n++] = (game_code_word){main, 0x01890da4u, fps == 120 ? 0x5298b588u : 0x52824de8u,
-                {0x52824de8u, 0x5298b588u}};
-            words[n++] = (game_code_word){main, 0x01890da8u, fps == 120 ? 0x72a6e4e8u : 0x72a75068u,
-                {0x72a75068u, 0x72a6e4e8u}};
             // 6. Fix CPlayer3DForwardCamera::Update (3D stage running camera in Green Hill Act 2 etc.):
             //    Halve 5 dt-unscaled per-frame smoothing factors at 120 FPS so camera stiffness matches 60 FPS:
             //    0x809b84 (0.05->0.025), 0x809ca8 (0.075->0.0375), 0x809d64 (0.08->0.04),
@@ -1131,18 +847,17 @@ void dm_game_fps_patch(int fps) {
                 {0x1e2c1017u, 0x1e2a1017u}};
             words[n++] = (game_code_word){main, 0x0809e14, fps == 120 ? 0x72a7a988u : 0x72a7b988u,
                 {0x72a7b988u, 0x72a7a988u}};
-            // 7. Clamp hkpCharacterProxy::checkSupport dt to >= 1/60.0f at 120 FPS (T1) and install
-            //    lightweight player cache + final camera diagnostic hooks (restore exact stock words at 30/60 FPS).
+            // 7a. Enable CheckGround (0x01b990b4) built-in high-FPS snap-distance compensation
+            //     s5 = s4 / (dt * 60.0f) unconditionally at 120 FPS by NOPing the flag[0x6d] gate at 0x01b9912c.
+            //     Without this, 5.0 m/s * (1/120) = 0.0417 m < Havok m_keepDistance (0.050 m), causing
+            //     CheckGround to fail every frame and accumulate a -33 m/s^2 gravity sawtooth in m_Velocity.y.
+            words[n++] = (game_code_word){main, 0x01b9912cu, fps == 120 ? 0xd503201fu : 0x34000108u,
+                {0x34000108u, 0xd503201fu}};
+            // 7b. Clamp hkpCharacterProxy::checkSupport dt to >= 1/60.0f at 120 FPS via T1 (restore stock at 30/60 FPS).
             if (tramps_ok) {
                 uint32_t bl_t1 = sonic_a64_bl(0x00e7c830u, 0x52a9040u);
-                uint32_t bl_t2 = sonic_a64_bl(0x18ad428u, 0x52a9080u);
-                uint32_t bl_t3 = sonic_a64_bl(0x07f3588u, 0x52a9100u);
                 words[n++] = (game_code_word){main, 0x00e7c830u, fps == 120 ? bl_t1 : 0x1e204008u,
                     {0x1e204008u, bl_t1}};
-                words[n++] = (game_code_word){main, 0x18ad428u, fps == 120 ? bl_t2 : 0x941fe6c6u,
-                    {0x941fe6c6u, bl_t2}};
-                words[n++] = (game_code_word){main, 0x07f3588u, fps == 120 ? bl_t3 : 0x9400032eu,
-                    {0x9400032eu, bl_t3}};
             }
         }
     }
@@ -1157,7 +872,7 @@ void dm_game_fps_patch(int fps) {
     if (!game_code_apply_words(words, n, fps)) return;
     LOG("[fps] applied verified Sonic X Shadow %s 1.0.x game patch: %d fps%s", shadow ? "Shadow" : "Sonic", fps, requested == 0 ? " (stock reset)" : "");
     if (sonic && fps == 120 && !strcmp(main->build_id, "cf18321e388fe490cdf35e548c70716f")) {
-        LOG("[fps] sonic 120fps opt18 checkSupport-dt + cam+player diag active");
+        LOG("[fps] sonic 120fps opt20 clean physics+camera patches active");
     }
 }
 
