@@ -35,13 +35,13 @@
 - Расширение GPU-пула `Rsdx-Default Allocator nvn` на `main+0x6071f4` с `600 MiB` до `1024 MiB` (`0x52a80008u`) для 1080p render targets.
 - Интервал презентации SDK на `sdk+0x18a2f0`.
 
-### 2.4. Патчи движка Sonic Generations (1080p + 120 FPS, `opt20`, `nxnative/dm/host/loader.c`)
+### 2.4. Патчи движка Sonic Generations (1080p + 120 FPS, `opt21`, `nxnative/dm/host/loader.c`)
 - **Frame pacing и CPU sleep (`opt12..opt17`):**
   - Трамплин `T0` по адресу `+0x52a9000` (вызов из `0x007e4a70`): задаёт целевой период кадра `dt = 0.00818f` при 120 FPS (при FPS `0` восстанавливает стоковую инструкцию `0x1e270300u`).
   - `0x007e4a7c`: замена вечного `SleepThread(0)` на короткий таймерный сон (`~65 us` при 120 FPS, `~131 us` при 60 FPS, `~262 us` при 30 FPS) для снижения нагрузки на CPU и нагрева.
 - **Фикс залипания движения в хабе White Space (`#pam000`) — ПОДТВЕРЖДЕНО ТЕСТОМ:**
   - `CPathController::StepAlongPath` (`0x01890d28/2c`): порог входа уменьшен с `0.001f` до `1e-5f` (порог выхода из цикла `0x01890da4/a8` оставлен стоковым `0.001f` во избежание бесконечного цикла на больших координатах!).
-  - Пороги `Stand -> Walk` (`0.2f -> 0.04f` на `0x1a06bd4`, `0x1a0733c`, `0x1b0361c`, `0x1b03c8c`, `0x1b7bac8`, `0x1beb598`), `Walk -> Stand` (`0.15f -> 0.02f` на `0x1cc632c`, `0x1cc69c8`), затухание `CSonicSpStateStand` (`0.98f -> ~0.99f` на `0x1b7bc1c`), малые пороги в `MoveByProxy` (`0x1c5b9cc`, `0x1c5d868`) и `0.1f -> 0.02f` (`0x1c4f944`, `0x1c4ffdc`, `0x1a07544`, `0x1b03e7c`).
+  - Пороги `Stand -> Walk` (`0.2f -> 0.04f` на `0x1a06bd4`, `0x1a0733c`, `0x1b0361c`, `0x1b03c8c`, `0x1b7bac8`, `0x1beb598`), `Walk -> Stand` (`0.15f -> 0.02f` на `0x1cc632c`, `0x1cc69c8`), затухание `CSonicSpStateStand` (`0.98f -> ~0.99f` на `0x1b7bc1c`), малые пороги в `MoveByProxy` (`0x1c5b9cc`, `0x1c5d868`) и `0.1f -> 0.02f` (`0x1c4ffdc`, `0x1a07544`, `0x1b03e7c`).
 - **Масштабирование 3D-камер под 120 FPS:**
   - `CPlayer3DNormalCamera::Update` — 7 пружин (`0x0817410..0x0818834`: `1/60 -> 1/120`, не трогая `0x8180c8`).
   - `CPlayer3DForwardCamera::Update` — 5 коэффициентов сглаживания (`0x0809b84..0x0809e14` уменьшены вдвое).
@@ -51,6 +51,10 @@
 - **Фикс зависания на уровне Модерн Соника + финальная очистка (`opt20`):**
   - Выявлено, что снижение порога выхода из цикла `while` на `0x01890da4/a8` (`CPathController::StepAlongPath`) с `0.001f` до `1e-5f` падает ниже `float32` ULP на больших мировых координатах (`>512 м` в 2D-секциях Модерн Соника), из-за чего `remaining` перестаёт уменьшаться и главный поток зависает под 100% CPU. Патч `0x01890da4/a8` убран (оставлен сток `0.001f`), входной порог `0x01890d28/2c` (`1e-5f`) сохранён.
   - Временные диагностические хуки `T2`/`T3` и логирование `[sonic-snap]`/`[sonic-jit]`/`[sonic-sum]` удалены.
+- **Фикс задержки ходьбы/разворота на 120 FPS (Classic + Modern) и залипания торможения Classic Sonic на Death Egg Robot (`opt21`):**
+  - Синхронно масштабированы пороги `0.1f -> 0.05f` (`0x3dcccccd -> 0x3d4ccccd`, верхнее слово `movk` `0x72a7b988u -> 0x72a7a988u`) в `CPlayerSpeedPostureCommon::UpdateYaw` (`0x01c5af98` — нижний порог скорости при расчёте разворота `atan2`), `BrakeHelper` (`0x01c5f81c` — выход из торможения) и во всех 5 точках входа в торможение после `CheckBrake` (`0x01c4f948` `Posture2DStandard::Update`, `0x01c57210` `Posture3DStandard::Update`, `0x01c52b00` `Posture3DCommon::Update`, `0x01c4b3e0`, `0x01b64df0`).
+  - Несогласованный патч `0x1c4f944` (`0.1f -> 0.02f` из `opt14`) удалён из `vel_01_offs`: из-за разрыва между `0.02f` на входе в `Posture2DStandard` и стоковым `0.10f` на выходе в `BrakeHelper` Classic Sonic попадал в бесконечный цикл `CStateNormal <-> CStateBrake` (без ускорения/разворота, медленная анимация ходьбы до отпускания стика).
+  - `CPlayerSpeedPostureInputOnPath::CCorrectOnAir::Update` (`0x01c67a68/6c`): покадровое затухание ввода в воздухе `0.98f -> 0.99f` (`sqrt(0.98)`).
 
 ---
 
@@ -61,9 +65,10 @@
 - [x] **Этап 3:** Исправление залипания движения в хабе White Space (`CPathController::StepAlongPath` `0x01890d28/2c`).
 - [x] **Этап 4:** Полное исправление физики и камеры на 120 FPS (`T1` в `checkSupport` + `0x01b9912c` в `CheckGround`) — подтверждено пользователем и логом `opt19`.
 - [x] **Этап 5 (`opt20`):** Исправление бесконечного цикла на уровне Модерн Соника (`0x01890da4/a8` возвращён к стоку `0.001f`) и удаление временной диагностики `T2`/`T3`.
-- [ ] **Этап 6 (Проверка `opt20`):**
-  - Пройти уровни Модерн Соника и Классик Соника на **opt20** при 120 FPS, убедиться в отсутствии зависаний и стабильной идеальной физике/камере (включая White Space Hub, 2D-секции, Boost/Drift/Quick Step/Spin Dash/рельсы/боссов).
-- [ ] **Этап 7 (Опционально):**
+- [x] **Этап 6 (`opt21`):** Синхронное исправление задержки управления ходьбой/поворотами Classic + Modern Sonic (`UpdateYaw` + `BrakeHelper` + 5× `CheckBrake` `0.1f -> 0.05f`, удаление рассинхрона `0.02f` на `0x1c4f944`) и затухания 2D-ввода в воздухе (`CCorrectOnAir` `0.98f -> 0.99f`).
+- [ ] **Этап 7 (Проверка `opt21`):**
+  - Пройти уровни Модерн Соника, Классик Соника и босса Death Egg Robot на **opt21** при 120 FPS: проверить отзывчивость ходьбы/разворотов с места и при смене направления `Влево <-> Вправо` без отпускания левого стика.
+- [ ] **Этап 8 (Опционально):**
   - Перенести оффсеты Sonic Generations v0 (`cf18321e388fe490cdf35e548c70716f`) на Sonic v1 (`d91c67509c6aed8d949e33c6b1aee307`), подтягивать при необходимости обновления из `upstream`.
 
 ---
@@ -72,9 +77,10 @@
 1. **НЕ снижать `0x01890da4/a8` ниже стоковых `0.001f`:** это условие выхода из безлимитного цикла `CPathController::StepAlongPath` (`while`); на больших координатах `1e-5f < ULP(float32)` вешает игру намертво под 100% CPU. Снижать нужно ТОЛЬКО входную проверку `0x01890d28/2c`!
 2. **НЕ менять `0x00e7d1b8`** (`input.m_minDeltaTime` в `checkSupport` должен оставаться `1/60.0f`): в `hkSimplexSolverSolve` это верхний предел `elapsed_time`, его уменьшение ломает солвер раньше времени.
 3. **НЕ менять `0x01b99130`** (`CheckGround` `60.0f`): уменьшает глубину притягивания к земле вдвое.
-4. В APK файлы `lib/arm64-v8a/libvulkan_freedreno.so` и `classes.dex` (`36704` байт) **должны** храниться без сжатия (`ZIP_STORED`, `compress=0`).
-5. **Не запускать** игру из скриптов агента и **не менять** `/sdcard/Android/data/org.nx2a.t01005ea01c0fc000/files/settings.txt` автоматически.
-6. **Что не хранится в Git (только локально):** `.work/` (APK, сборки `libdmhost.so`, распакованные NSO `main.patched.bin`) и ключ подписи `/data/data/com.termux/files/home/.config/nx2android/signing-key.json`.
+4. **НЕ допускать рассинхрона порога входа в торможение (`CheckBrake` callers, напр. `0x01c4f944/48`) и порога выхода по скорости в `BrakeHelper` (`0x01c5f818/1c`)**, и **НЕ менять `0x01c5f858`** в `BrakeHelper` (там `0.1f` — мёртвая зона стика, а не скорость).
+5. В APK файлы `lib/arm64-v8a/libvulkan_freedreno.so` и `classes.dex` (`36704` байт) **должны** храниться без сжатия (`ZIP_STORED`, `compress=0`).
+6. **Не запускать** игру из скриптов агента и **не менять** `/sdcard/Android/data/org.nx2a.t01005ea01c0fc000/files/settings.txt` автоматически.
+7. **Что не хранится в Git (только локально):** `.work/` (APK, сборки `libdmhost.so`, распакованные NSO `main.patched.bin`) и ключ подписи `/data/data/com.termux/files/home/.config/nx2android/signing-key.json`.
 
 ---
 
@@ -84,25 +90,25 @@
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 ANDROID_NDK_HOME=/data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 --lib --release --out .work/shadow1080-opt21
+python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 --lib --release --out .work/shadow1080-opt22
 ```
 
 ### Перепаковка APK с обновлённым `libdmhost.so`
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/apk/apkdriver.py \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt20.apk \
   .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt21.apk \
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt22.apk \
   /data/data/com.termux/files/home/.config/nx2android/signing-key.json \
-  --host .work/shadow1080-opt21/libdmhost.so
+  --host .work/shadow1080-opt22/libdmhost.so
 ```
 
 ### Проверка целостности APK (SHA-256 `libdmhost.so`, Turnip и `classes.dex`)
 ```bash
 python3 - <<'EOF'
 import hashlib, zipfile
-apk = "/data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt21.apk"
-built = "/data/data/com.termux/files/home/nx2android/.work/shadow1080-opt21/libdmhost.so"
+apk = "/data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt22.apk"
+built = "/data/data/com.termux/files/home/nx2android/.work/shadow1080-opt22/libdmhost.so"
 h_built = hashlib.sha256(open(built, "rb").read()).hexdigest()
 with zipfile.ZipFile(apk) as z:
     for name in ("lib/arm64-v8a/libdmhost.so", "lib/arm64-v8a/libvulkan_freedreno.so", "classes.dex"):
@@ -121,7 +127,7 @@ EOF
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'pm install -r /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt21.apk'
+su -c 'pm install -r /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt22.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)

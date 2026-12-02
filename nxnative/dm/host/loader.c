@@ -613,7 +613,7 @@ static int game_code_word_ok(const game_code_word *w) {
     return 0;
 }
 static int game_code_apply_words(game_code_word *w, unsigned n, int fps) {
-    uint8_t *pages[32]; unsigned np = 0;
+    uint8_t *pages[48]; unsigned np = 0;
     if (!n) return 0;
     for (unsigned i = 0; i < n; i++) {
         if (!game_code_word_ok(&w[i])) {
@@ -710,7 +710,7 @@ void dm_game_fps_patch(int fps) {
     if (!shadow && !sonic) {
         LOG("[fps] no verified Sonic X Shadow patch for main build %s; module left unchanged", main->build_id[0] ? main->build_id : "unknown"); return;
     }
-    game_code_word words[72]; unsigned n = 0;
+    game_code_word words[96]; unsigned n = 0;
     if (shadow) {
         int v0 = !strcmp(main->build_id, "29245e5bfa9bc355b168da16e9346b2a");
         uint32_t off = v0 ? 0x12e3f1c : 0x1327b4c;
@@ -811,13 +811,12 @@ void dm_game_fps_patch(int fps) {
                 {0x529ae148u, 0x5296e2e8u}};
             words[n++] = (game_code_word){main, 0x1c5d86c, fps == 120 ? 0x72a73a28u : 0x72a78468u,
                 {0x72a78468u, 0x72a73a28u}};
-            //    - 0.1f (0x3dcccccd) -> 0.02f (0x3ca3d70a) in Posture2DStandard::Update (0x1c4f944),
-            //      Posture2DStandard::CStateNormal::Update (0x1c4ffdc), CSonicStateStand::Update (0x1a07544),
-            //      and CSonicClassicStateStand::Update (0x1b03e7c).
+            //    - 0.1f (0x3dcccccd) -> 0.02f (0x3ca3d70a) in Posture2DStandard::CStateNormal::Update (0x1c4ffdc),
+            //      CSonicStateStand::Update (0x1a07544), and CSonicClassicStateStand::Update (0x1b03e7c).
             uint32_t v01_lo = fps == 120 ? 0x529ae148u : 0x529999a8u;
             uint32_t v01_hi = fps == 120 ? 0x72a79468u : 0x72a7b988u;
             static const uint32_t vel_01_offs[] = {
-                0x1c4f944, 0x1c4ffdc, 0x1a07544, 0x1b03e7c,
+                0x1c4ffdc, 0x1a07544, 0x1b03e7c,
             };
             for (unsigned i = 0; i < sizeof vel_01_offs / sizeof vel_01_offs[0]; i++) {
                 words[n++] = (game_code_word){main, vel_01_offs[i],     v01_lo, {0x529999a8u, 0x529ae148u}};
@@ -859,6 +858,33 @@ void dm_game_fps_patch(int fps) {
                 words[n++] = (game_code_word){main, 0x00e7c830u, fps == 120 ? bl_t1 : 0x1e204008u,
                     {0x1e204008u, bl_t1}};
             }
+            // 8. Fix Classic & Modern 120 FPS walking/turning control delay and Death Egg Robot
+            //    Left <-> Right reversal stall (CStateNormal <-> CStateBrake ping-pong):
+            //    Scale the unscaled 0.1f (0x3dcccccd) velocity floor in UpdateYaw (0x01c5af94/98)
+            //    and the paired 0.1f brake exit/entry thresholds in BrakeHelper (0x01c5f818/1c) and
+            //    all 5 posture CheckBrake callers in exact lockstep to 0.05f (0x3d4ccccd) at 120 FPS.
+            //    Only the upper movk halfword (off + 4) changes: 0x72a7b988u (0.1f) -> 0x72a7a988u (0.05f).
+            //    (Do NOT touch 0x01c5f858 in BrakeHelper — that 0.1f is stick magnitude, not velocity.)
+            uint32_t tb_hi = fps == 120 ? 0x72a7a988u : 0x72a7b988u;
+            static const uint32_t turn_brake_01_hi_offs[] = {
+                0x01c5af98u, // CPlayerSpeedPostureCommon::UpdateYaw speed floor
+                0x01c5f81cu, // CPlayerSpeedPostureCommon::BrakeHelper speed exit
+                0x01c4f948u, // Posture2DStandard::Update brake entry (was 0.02f in opt14..20)
+                0x01c57210u, // Posture3DStandard::Update brake entry
+                0x01c52b00u, // Posture3DCommon::Update brake entry
+                0x01c4b3e0u, // Posture2D (alt) brake entry
+                0x01b64df0u, // Posture (Super/Classic) brake entry
+            };
+            for (unsigned i = 0; i < sizeof turn_brake_01_hi_offs / sizeof turn_brake_01_hi_offs[0]; i++) {
+                words[n++] = (game_code_word){main, turn_brake_01_hi_offs[i], tb_hi,
+                    {0x72a7b988u, 0x72a7a988u}};
+            }
+            // 9. Scale CPlayerSpeedPostureInputOnPath::CCorrectOnAir::Update (0x01c67a68/6c)
+            //    per-frame latched air-input damping from 0.98f (0x3f7ae148) to sqrt(0.98) ~= 0.99f (0x3f7d70a4).
+            words[n++] = (game_code_word){main, 0x01c67a68u, fps == 120 ? 0x528e1488u : 0x529c2908u,
+                {0x529c2908u, 0x528e1488u}};
+            words[n++] = (game_code_word){main, 0x01c67a6cu, fps == 120 ? 0x72a7efa8u : 0x72a7ef48u,
+                {0x72a7ef48u, 0x72a7efa8u}};
         }
     }
     for (int i = 0; i < g_nmod; i++) {
@@ -872,7 +898,7 @@ void dm_game_fps_patch(int fps) {
     if (!game_code_apply_words(words, n, fps)) return;
     LOG("[fps] applied verified Sonic X Shadow %s 1.0.x game patch: %d fps%s", shadow ? "Shadow" : "Sonic", fps, requested == 0 ? " (stock reset)" : "");
     if (sonic && fps == 120 && !strcmp(main->build_id, "cf18321e388fe490cdf35e548c70716f")) {
-        LOG("[fps] sonic 120fps opt20 clean physics+camera patches active");
+        LOG("[fps] sonic 120fps opt21 clean physics+camera+turn/brake patches active");
     }
 }
 
