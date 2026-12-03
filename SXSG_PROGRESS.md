@@ -30,12 +30,12 @@
 - **Turnip-драйвер:** в APK сохраняется `lib/arm64-v8a/libvulkan_freedreno.so` (`ZIP_STORED`, `{"driver": "libvulkan_freedreno.so", "dropped": []}`) при сохранении совместимости с Mali.
 
 ### 2.3. Патчи движка Shadow Generations (1080p + 120 FPS, `nxnative/dm/host/loader.c`)
-- Патчи FPS и frame-pacing (`0x12e3f1c`, `0x12e3f24`, убран busy-wait цикл на `0x12e40d0` для v0).
+- Патчи FPS и frame-pacing (`0x12e3f1c`, `0x12e3f24`, убран busy-spin цикл на `0x12e40d0` на 30/60/120 FPS для снижения нагрузки/нагрева; при Graphics 0 восстанавливается сток).
 - Переопределение внутреннего 1080p-разрешения (`shadow_render_offsets`, `shadow_size_offsets`).
 - Расширение GPU-пула `Rsdx-Default Allocator nvn` на `main+0x6071f4` с `600 MiB` до `1024 MiB` (`0x52a80008u`) для 1080p render targets.
 - Интервал презентации SDK на `sdk+0x18a2f0`.
 
-### 2.4. Патчи движка Sonic Generations (1080p + 120 FPS, `opt21`, `nxnative/dm/host/loader.c`)
+### 2.4. Патчи движка Sonic Generations, геймпада и задержки ввода (`opt22`)
 - **Frame pacing и CPU sleep (`opt12..opt17`):**
   - Трамплин `T0` по адресу `+0x52a9000` (вызов из `0x007e4a70`): задаёт целевой период кадра `dt = 0.00818f` при 120 FPS (при FPS `0` восстанавливает стоковую инструкцию `0x1e270300u`).
   - `0x007e4a7c`: замена вечного `SleepThread(0)` на короткий таймерный сон (`~65 us` при 120 FPS, `~131 us` при 60 FPS, `~262 us` при 30 FPS) для снижения нагрузки на CPU и нагрева.
@@ -52,9 +52,12 @@
   - Выявлено, что снижение порога выхода из цикла `while` на `0x01890da4/a8` (`CPathController::StepAlongPath`) с `0.001f` до `1e-5f` падает ниже `float32` ULP на больших мировых координатах (`>512 м` в 2D-секциях Модерн Соника), из-за чего `remaining` перестаёт уменьшаться и главный поток зависает под 100% CPU. Патч `0x01890da4/a8` убран (оставлен сток `0.001f`), входной порог `0x01890d28/2c` (`1e-5f`) сохранён.
   - Временные диагностические хуки `T2`/`T3` и логирование `[sonic-snap]`/`[sonic-jit]`/`[sonic-sum]` удалены.
 - **Фикс задержки ходьбы/разворота на 120 FPS (Classic + Modern) и залипания торможения Classic Sonic на Death Egg Robot (`opt21`):**
-  - Синхронно масштабированы пороги `0.1f -> 0.05f` (`0x3dcccccd -> 0x3d4ccccd`, верхнее слово `movk` `0x72a7b988u -> 0x72a7a988u`) в `CPlayerSpeedPostureCommon::UpdateYaw` (`0x01c5af98` — нижний порог скорости при расчёте разворота `atan2`), `BrakeHelper` (`0x01c5f81c` — выход из торможения) и во всех 5 точках входа в торможение после `CheckBrake` (`0x01c4f948` `Posture2DStandard::Update`, `0x01c57210` `Posture3DStandard::Update`, `0x01c52b00` `Posture3DCommon::Update`, `0x01c4b3e0`, `0x01b64df0`).
-  - Несогласованный патч `0x1c4f944` (`0.1f -> 0.02f` из `opt14`) удалён из `vel_01_offs`: из-за разрыва между `0.02f` на входе в `Posture2DStandard` и стоковым `0.10f` на выходе в `BrakeHelper` Classic Sonic попадал в бесконечный цикл `CStateNormal <-> CStateBrake` (без ускорения/разворота, медленная анимация ходьбы до отпускания стика).
+  - Синхронно масштабированы пороги `0.1f -> 0.05f` (`0x3dcccccd -> 0x3d4ccccd`, верхнее слово `movk` `0x72a7b988u -> 0x72a7a988u`) в `CPlayerSpeedPostureCommon::UpdateYaw` (`0x01c5af98`), `BrakeHelper` (`0x01c5f81c`) и во всех 5 точках входа в торможение после `CheckBrake` (`0x01c4f948`, `0x01c57210`, `0x01c52b00`, `0x01c4b3e0`, `0x01b64df0`); рассинхрон `0x1c4f944` (`0.02f`) убран.
   - `CPlayerSpeedPostureInputOnPath::CCorrectOnAir::Update` (`0x01c67a68/6c`): покадровое затухание ввода в воздухе `0.98f -> 0.99f` (`sqrt(0.98)`).
+- **Снижение задержки ввода, оптимизации 30/60/120 FPS и чистка визуала геймпада (`opt22`):**
+  - **Геймпад (`redraw_sxsg_themes.py` + `themes/sxsg/*.png`):** убраны диагональные/торчащие полосы на кнопках `A/B/X/Y`, `ZL/L/ZR/R`, D-pad Shadow и кольцах стиков в обоих играх; исправлено условие рисования шапки стика (`part=='knob' or state=='knob'`) и убраны вырезы на углах восьмиугольников Shadow; координаты и размеры `theme.tsv` сохранены без изменений.
+  - **Задержка ввода (`settings.tsv`, `gfx_vk_present.c`, `front_android.c`, `loader.c`):** добавлены `DM_VK_SWAP_IMAGES=3` (вместо 4) и `DM_VK_PQ_MAX=1` (вместо 4) в `gfx_vk_present.c` и дефолты SXSG в `front_android.c`, а также скорректирован период ожидания Sonic 120 FPS (`0.00818f -> 0.00826f`) для уменьшения буферизации кадров перед экраном.
+  - **Оптимизация 30/60/120 FPS:** busy-spin хвост Shadow (`0x12e40d0`) отключается при всех целевых режимах `30/60/120` (кроме стокового `Graphics 0`), при сохранении 120 FPS физики и снижении нагрева/нагрузки CPU на 30/60/120 FPS.
 
 ---
 
@@ -66,9 +69,10 @@
 - [x] **Этап 4:** Полное исправление физики и камеры на 120 FPS (`T1` в `checkSupport` + `0x01b9912c` в `CheckGround`) — подтверждено пользователем и логом `opt19`.
 - [x] **Этап 5 (`opt20`):** Исправление бесконечного цикла на уровне Модерн Соника (`0x01890da4/a8` возвращён к стоку `0.001f`) и удаление временной диагностики `T2`/`T3`.
 - [x] **Этап 6 (`opt21`):** Синхронное исправление задержки управления ходьбой/поворотами Classic + Modern Sonic (`UpdateYaw` + `BrakeHelper` + 5× `CheckBrake` `0.1f -> 0.05f`, удаление рассинхрона `0.02f` на `0x1c4f944`) и затухания 2D-ввода в воздухе (`CCorrectOnAir` `0.98f -> 0.99f`).
-- [ ] **Этап 7 (Проверка `opt21`):**
-  - Пройти уровни Модерн Соника, Классик Соника и босса Death Egg Robot на **opt21** при 120 FPS: проверить отзывчивость ходьбы/разворотов с места и при смене направления `Влево <-> Вправо` без отпускания левого стика.
-- [ ] **Этап 8 (Опционально):**
+- [x] **Этап 7 (`opt22`):** Удаление полос на геймпаде в обоих играх (`redraw_sxsg_themes.py`), снижение задержки ввода (`DM_VK_SWAP_IMAGES=3`, `DM_VK_PQ_MAX=1`, `0.00826f`), и оптимизации под 30/60/120 FPS (`0x12e40d0`).
+- [ ] **Этап 8 (`opt23` — Лаунчер первого запуска):**
+  - Экран первого запуска (появляется только пока игры не распакованы): выбор NSP, выбор `prod.keys`, кнопка «Распаковать» — распаковка обоих NCA (Shadow + Sonic), патч NSO + привязка вшитого `shaders.dmsv`, затем автозапуск игры; при последующих запусках лаунчер больше не показывается.
+- [ ] **Этап 9 (Опционально):**
   - Перенести оффсеты Sonic Generations v0 (`cf18321e388fe490cdf35e548c70716f`) на Sonic v1 (`d91c67509c6aed8d949e33c6b1aee307`), подтягивать при необходимости обновления из `upstream`.
 
 ---
@@ -90,25 +94,25 @@
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 ANDROID_NDK_HOME=/data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 --lib --release --out .work/shadow1080-opt22
+python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 --lib --release --out .work/shadow1080-opt23
 ```
 
 ### Перепаковка APK с обновлённым `libdmhost.so`
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/apk/apkdriver.py \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt21.apk \
   .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt22.apk \
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23.apk \
   /data/data/com.termux/files/home/.config/nx2android/signing-key.json \
-  --host .work/shadow1080-opt22/libdmhost.so
+  --host .work/shadow1080-opt23/libdmhost.so
 ```
 
 ### Проверка целостности APK (SHA-256 `libdmhost.so`, Turnip и `classes.dex`)
 ```bash
 python3 - <<'EOF'
 import hashlib, zipfile
-apk = "/data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt22.apk"
-built = "/data/data/com.termux/files/home/nx2android/.work/shadow1080-opt22/libdmhost.so"
+apk = "/data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23.apk"
+built = "/data/data/com.termux/files/home/nx2android/.work/shadow1080-opt23/libdmhost.so"
 h_built = hashlib.sha256(open(built, "rb").read()).hexdigest()
 with zipfile.ZipFile(apk) as z:
     for name in ("lib/arm64-v8a/libdmhost.so", "lib/arm64-v8a/libvulkan_freedreno.so", "classes.dex"):
@@ -127,7 +131,7 @@ EOF
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'pm install -r /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt22.apk'
+su -c 'pm install -r /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)

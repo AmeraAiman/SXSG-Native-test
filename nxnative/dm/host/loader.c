@@ -723,12 +723,14 @@ void dm_game_fps_patch(int fps) {
             // busy-wait loop back-edge is at 0x12e40d0 (0x12e40cc is the preceding FCMP);
             // skipping the whole block at 0x12e3fd4 also skipped the timestamp update at
             // 0x12e40d4, so later frames accumulated elapsed time across multiple presents.
-            words[n++] = (game_code_word){main, 0x12e40d0, fps == 120 ? 0xd503201fu : 0x54ffff24u,
+            // Skip the sub-ms busy-spin tail at 30, 60, and 120 FPS (keeping 1 ms SleepThread pacing);
+            // Graphics 0 restores stock.
+            words[n++] = (game_code_word){main, 0x12e40d0, requested == 0 ? 0x54ffff24u : 0xd503201fu,
                                          {0x54ffff24u, 0xd503201fu}};
         }
     } else {
         int sonic_v0 = !strcmp(main->build_id, "cf18321e388fe490cdf35e548c70716f");
-        uint32_t dt_bits = fps == 120 ? sonic_f32_bits(0.00818f)
+        uint32_t dt_bits = fps == 120 ? sonic_f32_bits(0.00826f)
                          : fps == 60  ? sonic_f32_bits(0.01575f)
                                       : 0x3d020821u;
         atomic_store_explicit(&g_sonic_target_dt_bits, dt_bits, memory_order_release);
@@ -898,7 +900,7 @@ void dm_game_fps_patch(int fps) {
     if (!game_code_apply_words(words, n, fps)) return;
     LOG("[fps] applied verified Sonic X Shadow %s 1.0.x game patch: %d fps%s", shadow ? "Shadow" : "Sonic", fps, requested == 0 ? " (stock reset)" : "");
     if (sonic && fps == 120 && !strcmp(main->build_id, "cf18321e388fe490cdf35e548c70716f")) {
-        LOG("[fps] sonic 120fps opt21 clean physics+camera+turn/brake patches active");
+        LOG("[fps] sonic 120fps opt22 clean physics+camera+turn/brake+low-latency patches active");
     }
 }
 

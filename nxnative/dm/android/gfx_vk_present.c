@@ -179,7 +179,9 @@ static int swap_make(void) {
     if (g_sfmt != g_want) VKRED_ONCE(95, "the surface offers no format %d for the window texture: its picture is %s", g_want, g_want == VK_FORMAT_R8G8B8A8_SRGB ? "darker" : "lighter");
     g_sext = (VkExtent2D){(uint32_t)ANativeWindow_getWidth(w), (uint32_t)ANativeWindow_getHeight(w)};   // the window as it is now; Android's compositor rotates (identity transform)
     if (!g_sext.width || !g_sext.height) g_sext = caps.currentExtent;
-    uint32_t n = caps.minImageCount < 4 ? 4 : caps.minImageCount; if (caps.maxImageCount && n > caps.maxImageCount) n = caps.maxImageCount; if (n > 8) n = 8;
+    uint32_t want_n = 4;
+    { const char *e = getenv("DM_VK_SWAP_IMAGES"); int v = e && *e ? atoi(e) : 0; if (v >= 2 && v <= 8) want_n = (uint32_t)v; }
+    uint32_t n = caps.minImageCount < want_n ? want_n : caps.minImageCount; if (caps.maxImageCount && n > caps.maxImageCount) n = caps.maxImageCount; if (n > 8) n = 8;
     int want = 1; { const char *e = getenv("DM_VK_PRETRANSFORM"); if (e && *e) want = atoi(e) != 0; }
     VkSurfaceTransformFlagBitsKHR turn = (VkSurfaceTransformFlagBitsKHR)(caps.currentTransform & (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR));
     g_pre = want && turn && (caps.supportedTransforms & turn) && V.has_dynrender && rot_setup() ? turn : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
@@ -1118,7 +1120,12 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
     }
     pthread_once(&once, present_thread_start);
     pthread_mutex_lock(&g_pq_mu);
-    while (g_pq_head - g_pq_tail >= PQ_N) pthread_cond_wait(&g_pq_cv, &g_pq_mu);   // never more than PQ_N frames behind
+    static uint64_t pq_max;
+    if (!pq_max) {
+        const char *e = getenv("DM_VK_PQ_MAX"); int v = e && *e ? atoi(e) : PQ_N;
+        pq_max = (uint64_t)(v < 1 ? 1 : v > PQ_N ? PQ_N : v);
+    }
+    while (g_pq_head - g_pq_tail >= pq_max) pthread_cond_wait(&g_pq_cv, &g_pq_mu);
     typeof(g_pq[0]) *e = &g_pq[g_pq_head % PQ_N]; e->im = im; e->n = n; e->period = period; e->has_crop = crop != NULL; if (crop) memcpy(e->crop, crop, sizeof e->crop);
     g_pq_head++; pthread_cond_broadcast(&g_pq_cv);
     pthread_mutex_unlock(&g_pq_mu);

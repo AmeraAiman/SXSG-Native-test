@@ -33,9 +33,11 @@ def octagon(cx, cy, rx, ry, cut=.26, rotate=0):
 def shape_fill(draw, character, box, fill, outline, width):
     x0,y0,x1,y1=box; cx=(x0+x1)/2; cy=(y0+y1)/2
     if character=='shadow':
-        pts=octagon(cx,cy,(x1-x0)/2,(y1-y0)/2,rotate=22.5)
-        draw.polygon(pts,fill=fill)
-        draw.line(pts+[pts[0]],fill=outline,width=width,joint='curve')
+        rx,ry=(x1-x0)/2,(y1-y0)/2
+        pts=octagon(cx,cy,rx,ry,rotate=22.5)
+        draw.polygon(pts,fill=outline)
+        if rx>width and ry>width:
+            draw.polygon(octagon(cx,cy,rx-width,ry-width,rotate=22.5),fill=fill)
     else:
         draw.ellipse(box,fill=fill,outline=outline,width=width)
 
@@ -131,9 +133,6 @@ def make_sprite(w, h, ctl, part, state, direction, character, pal, scheme='stand
                 d.ellipse((bx-scale*.025,by-scale*.025,bx+scale*.025,by+scale*.025),fill=rgba(pal['bright'],225))
         elif character=='sonic':
             d.arc((cx-r*.81,cy-r*.81,cx+r*.81,cy+r*.81),200,340,fill=rgba(hot,235),width=max(2,int(scale*.035)))
-            for j in range(3):
-                yy=cy-r*.36+j*scale*.12
-                d.line((cx+r*.42,yy,cx+r*.68,yy-scale*.07),fill=rgba(edge,220),width=max(2,int(scale*.02)))
         else:
             inner=octagon(cx,cy,r*.77,r*.77,rotate=22.5)
             d.polygon(inner,fill=rgba(dark,215),outline=rgba(hot,225))
@@ -146,52 +145,41 @@ def make_sprite(w, h, ctl, part, state, direction, character, pal, scheme='stand
         label_text(d,ctl.upper(),bx,by,scale*.17,rgba((255,255,255),255))
     elif ctl.startswith('stick'):
         r=scale*.44
-        if part=='knob':
+        if part=='knob' or state=='knob':
             shape_fill(d,character,(cx-r,cy-r,cx+r,cy+r),rgba(face,235),rgba(edge,250),max(2,int(scale*.055)))
             if character=='sonic':
-                for j in range(3):
-                    yy=cy-scale*.16+j*scale*.16
-                    d.line((cx-scale*.20,yy,cx+scale*.20,yy-scale*.05),fill=rgba(hot if j==1 else pal['bright'],225),width=max(2,int(scale*.035)))
-                d.arc((cx-r*.68,cy-r*.68,cx+r*.68,cy+r*.68),200,330,fill=rgba(edge,235),width=max(1,int(scale*.025)))
+                ir=r*.68
+                d.ellipse((cx-ir,cy-ir,cx+ir,cy+ir),outline=rgba(hot,220),width=max(2,int(scale*.035)))
+                d.ellipse((cx-scale*.08,cy-scale*.08,cx+scale*.08,cy+scale*.08),fill=rgba(pal['bright'],235))
             else:
-                for deg in range(0,360,45):
-                    ang=math.radians(deg); x=cx+math.cos(ang)*r*.67; y=cy+math.sin(ang)*r*.67
-                    d.line((cx,cy,x,y),fill=rgba(hot,210),width=max(1,int(scale*.018)))
-                d.ellipse((cx-scale*.11,cy-scale*.11,cx+scale*.11,cy+scale*.11),fill=rgba(pal['bright'],235))
+                inner=octagon(cx,cy,r*.68,r*.68,rotate=22.5)
+                d.line(inner+[inner[0],inner[1]],fill=rgba(hot,220),width=max(2,int(scale*.03)),joint='curve')
+                d.ellipse((cx-scale*.09,cy-scale*.09,cx+scale*.09,cy+scale*.09),fill=rgba(pal['bright'],235))
         else:
             shape_fill(d,character,(cx-r,cy-r,cx+r,cy+r),rgba(dark,95 if not held else 150),rgba(edge,220),max(2,int(scale*.035)))
             if character=='sonic':
                 d.arc((cx-r*.80,cy-r*.80,cx+r*.80,cy+r*.80),195,335,fill=rgba(hot,235),width=max(2,int(scale*.035)))
                 d.arc((cx-r*.80,cy-r*.80,cx+r*.80,cy+r*.80),15,155,fill=rgba(pal['bright'],190),width=max(1,int(scale*.018)))
-                for deg in (220,240,260,280,300):
-                    ang=math.radians(deg); x=cx+math.cos(ang)*r*.91; y=cy+math.sin(ang)*r*.91
-                    d.line((x,y,x+scale*.09,y-scale*.035),fill=rgba(edge,220),width=max(1,int(scale*.018)))
             else:
                 outer=octagon(cx,cy,r*.78,r*.78,rotate=22.5); inner=octagon(cx,cy,r*.59,r*.59,rotate=22.5)
-                d.line(outer+[outer[0]],fill=rgba(hot,235),width=max(2,int(scale*.035)),joint='curve')
-                d.line(inner+[inner[0]],fill=rgba(edge,190),width=max(1,int(scale*.018)),joint='curve')
-                for deg in range(0,360,45):
-                    ang=math.radians(deg); x=cx+math.cos(ang)*r*.95; y=cy+math.sin(ang)*r*.95
-                    d.polygon([(x,y),(x-math.cos(ang)*scale*.10-math.sin(ang)*scale*.035,y-math.sin(ang)*scale*.10+math.cos(ang)*scale*.035),(x-math.cos(ang)*scale*.10+math.sin(ang)*scale*.035,y-math.sin(ang)*scale*.10-math.cos(ang)*scale*.035)],fill=rgba(hot,215))
+                d.line(outer+[outer[0],outer[1]],fill=rgba(hot,235),width=max(2,int(scale*.035)),joint='curve')
+                d.line(inner+[inner[0],inner[1]],fill=rgba(edge,190),width=max(1,int(scale*.018)),joint='curve')
+                for deg in range(0,360,90):
+                    ang=math.radians(deg); x=cx+math.cos(ang)*r*.94; y=cy+math.sin(ang)*r*.94
+                    d.polygon([(x,y),(x-math.cos(ang)*scale*.09-math.sin(ang)*scale*.032,y-math.sin(ang)*scale*.09+math.cos(ang)*scale*.032),(x-math.cos(ang)*scale*.09+math.sin(ang)*scale*.032,y-math.sin(ang)*scale*.09-math.cos(ang)*scale*.032)],fill=rgba(hot,215))
     elif ctl=='dpad':
         pad=scale*.40; shape_fill(d,character,(cx-pad/2,cy-pad/2,cx+pad/2,cy+pad/2),rgba(dark,alpha),rgba(edge,235),max(2,int(scale*.03)))
         vectors={'up':(0,-1),'down':(0,1),'left':(-1,0),'right':(1,0)}; vx,vy=vectors.get(direction,(0,-1)); perp=(-vy,vx)
         tip=(cx+vx*scale*.30,cy+vy*scale*.30); base=(cx-vx*scale*.10,cy-vy*scale*.10); half=scale*.145
         pts=[tip,(base[0]+perp[0]*half,base[1]+perp[1]*half),(cx+vx*scale*.07,cy+vy*scale*.07),(base[0]-perp[0]*half,base[1]-perp[1]*half)]
         d.polygon(pts,fill=rgba(pal['bright'] if held else edge,250))
-        if character=='shadow': d.line((cx+perp[0]*half*.55,cy+perp[1]*half*.55,cx+vx*scale*.18,cy+vy*scale*.18),fill=rgba(hot,235),width=max(1,int(scale*.018)))
     elif ctl in ('zl','zr','l','r'):
         inset=scale*.055; box=(inset,inset,w-inset,h-inset)
         shape_fill(d,character,box,rgba(dark,alpha),rgba(edge,240),max(2,int(h*.08)))
         action={'zl':'DRIFT' if character=='sonic' else 'CHAOS','zr':'BOOST','l':'STEP','r':'STEP'}[ctl]
         shown= 'Y' if scheme=='classic' and ctl=='zr' else ctl.upper()
-        if character=='sonic':
-            for j in range(3):
-                x=inset+h*.24+j*h*.15
-                d.line((x,h*.68,x+h*.18,h*.32),fill=rgba(hot if j==1 else pal['bright'],210),width=max(2,int(h*.04)))
-        else:
-            d.line((w*.20,h*.69,w*.69,h*.31),fill=rgba(hot,240),width=max(2,int(h*.07)))
-            d.line((w*.70,h*.22,w*.80,h*.32),fill=rgba(pal['bright'],220),width=max(1,int(h*.025)))
+        if ctl in ('zl','zr'):
+            d.line((w*.33,h*.32,w*.33,h*.68),fill=rgba(hot,200),width=max(2,int(h*.025)))
         label_text(d,shown,w*.20,h*.51,h*.30,rgba(pal['bright'],250))
         label_text(d,action,w*.61,h*.52,h*.19,rgba(pal['bright'],245))
         if ctl in ('l','r'):
