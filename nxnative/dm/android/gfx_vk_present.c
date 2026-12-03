@@ -462,6 +462,7 @@ static const char *const OVM_SCALES[3] = {"0.50x", "0.75x", "1.00x"};
 static const char *const OVM_DRIVERS[2] = {"System", "Turnip"};
 static const char *const OVM_PADS[2] = {"Position", "Label"};   // a controller's face buttons (front_android.c pad_labels)
 static const char *const OVM_SCHEMES[3] = {"Auto", "Standard", "Classic"};
+static const char *const OVM_FSR_MODES[3] = {"Off", "Low", "High"};
 static void ov_menu_panel(const ov_canvas *cv, int st) {
     float p[4] = {0, 0, (float)cv->w, (float)cv->h}, r[4]; ov_menu_rowrect(p, 0, r);
     float rh = r[3], rw = r[2], gap = rh * 0.35f, sh = rh * 0.40f, sw = sh * 1.85f;
@@ -470,7 +471,7 @@ static void ov_menu_panel(const ov_canvas *cv, int st) {
     for (; is > 1; is--) {   // the widest row: its label, a gap and its control
         float need = 0;
         for (int i = 0; i < OVM_RESUME; i++) {
-            float lw = cv_text_w(OVM_LABELS[i], is), cw = i == OVM_TARGET ? cv_text_w("120 FPS", is) + 2 * sh : i == OVM_DRIVER ? cv_text_w("System only", is) + 2 * sh : i == OVM_SCHEME ? cv_text_w("Standard", is) + 2 * sh : i == OVM_MODE ? cv_text_w(OVM_RESOLUTIONS[0], is) + 2 * sh : i == OVM_SCALE ? cv_text_w(OVM_SCALES[0], is) + 2 * sh : i == OVM_PAD ? 2 * (cv_text_w(OVM_PADS[0], is) + sh) : OVM_BUTTONS[i] ? cv_text_w(OVM_BUTTONS[i], is) + 2 * sh : sw + gap + cv_text_w("OFF", is);
+            float lw = cv_text_w(OVM_LABELS[i], is), cw = i == OVM_TARGET ? cv_text_w("120 FPS", is) + 2 * sh : i == OVM_DRIVER ? cv_text_w("System only", is) + 2 * sh : i == OVM_SCHEME ? cv_text_w("Standard", is) + 2 * sh : i == OVM_FSR ? cv_text_w("High", is) + 2 * sh : i == OVM_MODE ? cv_text_w(OVM_RESOLUTIONS[0], is) + 2 * sh : i == OVM_SCALE ? cv_text_w(OVM_SCALES[0], is) + 2 * sh : i == OVM_PAD ? 2 * (cv_text_w(OVM_PADS[0], is) + sh) : OVM_BUTTONS[i] ? cv_text_w(OVM_BUTTONS[i], is) + 2 * sh : sw + gap + cv_text_w("OFF", is);
             need = fmaxf(need, i == OVM_OPACITY ? fmaxf(lw / 0.38f, cv_text_w("80%", is) / 0.14f) : lw + gap + cw + rh * 0.3f);
         }
         if (need <= rw && cv_text_w("Graphics", is) < rw / OVM_TABS - sh) break;
@@ -528,6 +529,12 @@ static void ov_menu_panel(const ov_canvas *cv, int st) {
             const char *value = OVM_SCHEMES[cur];
             float bw = cv_text_w(value, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.30f, bw, rh * 0.60f};
             cv_button(cv, b, value, 0, 0);
+        } else if (it == OVM_FSR) {
+            int fm = (st >> OVM_FSR_SHIFT) & 3;
+            if (fm > 2) fm = 0;
+            const char *val = OVM_FSR_MODES[fm];
+            float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.30f, bw, rh * 0.60f};
+            cv_button(cv, b, val, 0, 0);
         } else if (OVM_BUTTONS[it]) {   // a button
             float bw = cv_text_w(OVM_BUTTONS[it], is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.30f, bw, rh * 0.60f}; cv_button(cv, b, OVM_BUTTONS[it], 0, 0);
         } else if (it == OVM_PAD) {   // face-button labels: by position | by label
@@ -537,7 +544,7 @@ static void ov_menu_panel(const ov_canvas *cv, int st) {
             cv_rrect(cv, x0 + cur * segw, cy - hh / 2, x0 + (cur + 1) * segw, cy + hh / 2, hh / 2, C_ACCENT);
             for (int k = 0; k < 2; k++) cv_text(cv, x0 + k * segw + (segw - cv_text_w(seg[k], is)) / 2, cy, seg[k], is, k == cur ? C_WHITE : C_DIM);
         } else {   // a switch
-            int on = st >> (it == OVM_OVERLAY ? 0 : it == OVM_RUMBLE ? 1 : it == OVM_DIAGNOSTICS ? OVM_DIAGNOSTICS_BIT : it == OVM_FSR ? OVM_FSR_BIT : 3) & 1; float sx0 = x1 - sw;
+            int on = st >> (it == OVM_OVERLAY ? 0 : it == OVM_RUMBLE ? 1 : it == OVM_DIAGNOSTICS ? OVM_DIAGNOSTICS_BIT : 3) & 1; float sx0 = x1 - sw;
             cv_rrect(cv, sx0, cy - sh / 2, x1, cy + sh / 2, sh / 2, on ? C_ACCENT : C_OFF);
             cv_disc(cv, on ? x1 - sh / 2 : sx0 + sh / 2, cy, sh / 2 - fmaxf(2, sh * 0.1f), on ? C_WHITE : C_KNOB_OFF);
             const char *word = on ? "ON" : "OFF"; cv_text(cv, sx0 - gap - cv_text_w(word, is), cy, word, is, on ? C_WHITE : C_DIM);
@@ -1085,11 +1092,11 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
         float v0 = vk_window_bottom_up() ? (cy + ch) / ih : cy / ih;
         float v1 = vk_window_bottom_up() ? cy / ih : (cy + ch) / ih;
         float sharp = cas_sharp();
-        int upscaling = (cw < dw || ch < dh) && sharp > 0.0f;
+        int cas_on = sharp > 0.0f;
         float peak = -1.0f / (8.0f - 3.0f * sharp);
         float pc[12] = {
             u0, v0, u1 - u0, v1 - v0,
-            1.0f / iw, 1.0f / ih, peak, upscaling ? 1.0f : 0.0f,
+            1.0f / iw, 1.0f / ih, peak, cas_on ? 1.0f : 0.0f,
             (cx + 0.5f) / iw, (cy + 0.5f) / ih, (cx + cw - 0.5f) / iw, (cy + ch - 0.5f) / ih
         };
         vkCmdPushConstants(cb, g_cas.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);

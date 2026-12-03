@@ -338,12 +338,13 @@ static void graphics_settings_apply(int apply_live) {
     if (apply_live) dm_game_render_patch(width, height);
     LOG("[graphics] internal view %dx%d (%dp × %.2f), output scale unchanged", width, height, GAME_RENDER_HEIGHTS[ri], scale);
 }
-static void graphics_fsr_apply(int on) {
-    int en = !!on;
-    atomic_store(&g_set_fsr, en);
+static const char *const FSR_SHARP_VALUES[3] = {"0", "0.45", "0.85"};
+static void graphics_fsr_apply(int mode) {
+    int m = mode < 0 ? 0 : mode > 2 ? 2 : mode;
+    atomic_store(&g_set_fsr, m);
     setenv("DM_VK_CAS", "1", 1);
-    setenv("DM_VK_CAS_SHARP", en ? "0.35" : "0", 1);
-    LOG("[graphics] FSR sharpening %s (DM_VK_CAS_SHARP=%s)", en ? "ON" : "OFF", en ? "0.35" : "0");
+    setenv("DM_VK_CAS_SHARP", FSR_SHARP_VALUES[m], 1);
+    LOG("[graphics] FSR sharpening %s (DM_VK_CAS_SHARP=%s)", m == 0 ? "Off" : m == 1 ? "Low" : "High", FSR_SHARP_VALUES[m]);
 }
 static void graphics_fsr_init(int fsr_setting) {
     const char *env_cas = getenv("DM_VK_CAS");
@@ -353,7 +354,8 @@ static void graphics_fsr_init(int fsr_setting) {
     } else if (env_cas && !atoi(env_cas)) {
         atomic_store(&g_set_fsr, 0);
     } else if (env_sharp && *env_sharp) {
-        atomic_store(&g_set_fsr, strtof(env_sharp, NULL) > 0.0f ? 1 : 0);
+        float s = strtof(env_sharp, NULL);
+        atomic_store(&g_set_fsr, s <= 0.0f ? 0 : s >= 0.65f ? 2 : 1);
     } else {
         long max_mhz = sxsg_cpu_max_mhz();
         int def_on = (max_mhz > 0 && max_mhz < 2600) ? 1 : 0;
@@ -404,7 +406,7 @@ static void settings_load(void) {
             atomic_store(&g_set_render_scale, v < 0 ? 2 : v > 2 ? 2 : v);
         }
         else if (sscanf(line, "driver=%d", &v) == 1) driver_setting = v != 0;
-        else if (sscanf(line, "fsr=%d", &v) == 1) fsr_setting = v != 0;
+        else if (sscanf(line, "fsr=%d", &v) == 1) fsr_setting = v < 0 ? 0 : v > 2 ? 2 : v;
         else if (sscanf(line, "resolution=%d", &v) == 1 && v >= 0 && v < 5) atomic_store(&g_set_resolution, v);
         else if (sscanf(line, "opacity=%d", &v) == 1) atomic_store(&g_set_opacity, v < OV_OPACITY_MIN ? OV_OPACITY_MIN : v > OV_OPACITY_MAX ? OV_OPACITY_MAX : v);
         else if (sscanf(line, "grid=%d", &v) == 1) atomic_store(&g_set_grid, v != 0);
@@ -919,7 +921,7 @@ int dm_menu_state(void) {
     if (atomic_load(&g_sp_on)) return OVS_ST | (atomic_load(&g_sp_hi) + 1) << 4 | (atomic_load(&g_sp_ver) & 255) << 20;
     int tab = atomic_load(&g_menu_tab);
     return atomic_load(&g_set_overlay) | atomic_load(&g_set_rumble) << 1 | (dm_opmode() != 0) << 2 | atomic_load(&g_set_fps) << 3 | (atomic_load(&g_menu_hi) + 1) << 4 |
-           (tab & 1) << 8 | (tab & 2) << 18 | atomic_load(&g_target_fps) << 29 | atomic_load(&g_set_opacity) << 9 | (tab == 2 ? ((atomic_load(&g_set_render_scale) & 3) << 20 | (atomic_load(&g_set_driver) & 1) << 22 | (atomic_load(&g_set_resolution) & 7) << OVM_RESOLUTION_SHIFT | atomic_load(&g_turnip_allowed) << 27 | atomic_load(&g_graphics_diagnostics) << OVM_DIAGNOSTICS_BIT) : (atomic_load(&g_sv_st) << 20 | (atomic_load(&g_sv_n) & 15) << 24)) | (tab == 0 ? (atomic_load(&g_set_scheme) & 3) << 26 : 0) | (tab == 2 ? (atomic_load(&g_set_fsr) & 1) << OVM_FSR_BIT : pad_labels() << 28);
+           (tab & 1) << 8 | (tab & 2) << 18 | atomic_load(&g_target_fps) << 29 | (tab == 2 ? (atomic_load(&g_set_fsr) & 3) << OVM_FSR_SHIFT : atomic_load(&g_set_opacity) << 9) | (tab == 2 ? ((atomic_load(&g_set_render_scale) & 3) << 20 | (atomic_load(&g_set_driver) & 1) << 22 | (atomic_load(&g_set_resolution) & 7) << OVM_RESOLUTION_SHIFT | atomic_load(&g_turnip_allowed) << 27 | atomic_load(&g_graphics_diagnostics) << OVM_DIAGNOSTICS_BIT) : (atomic_load(&g_sv_st) << 20 | (atomic_load(&g_sv_n) & 15) << 24)) | (tab == 0 ? (atomic_load(&g_set_scheme) & 3) << 26 : 0) | pad_labels() << 28;
 }
 int dm_overlay_fps(void) { return atomic_load(&g_set_fps) && !atomic_load(&g_menu); }   // gfx_vk_present.c draws the counter (not while the menu holds the game)
 static void menu_open(int hi) {
@@ -966,7 +968,7 @@ static void menu_do(int item) {
     if (item == OVM_OVERLAY) { atomic_store(&g_set_overlay, !atomic_load(&g_set_overlay)); atomic_store(&g_overlay, 1); settings_save(); }
     else if (item == OVM_RUMBLE) { int on = !atomic_load(&g_set_rumble); atomic_store(&g_set_rumble, on); dm_haptics_android_set(on); settings_save(); }
     else if (item == OVM_FPS) { atomic_store(&g_set_fps, !atomic_load(&g_set_fps)); settings_save(); }
-    else if (item == OVM_FSR) { graphics_fsr_apply(!atomic_load(&g_set_fsr)); settings_save(); }
+    else if (item == OVM_FSR) { graphics_fsr_apply((atomic_load(&g_set_fsr) + 1) % 3); settings_save(); }
     else if (item == OVM_DIAGNOSTICS) { atomic_store(&g_graphics_diagnostics, !atomic_load(&g_graphics_diagnostics)); settings_save(); }
     else if (item == OVM_TARGET) {
         int t = (atomic_load(&g_target_fps) + 1) % 4;
