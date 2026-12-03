@@ -39,7 +39,7 @@ void mtl_set_origin_lower_left(int on) { g_lower_left = on; }
 static int g_flipy;
 static int g_x_depth_clear_color;
 static uint32_t g_draw_count, g_draw_first;
-static int g_fast_load = 1;
+static int g_fast_load = 0;
 // Lower-left mode then stores the window image bottom-up (GL's rows), so the present flips it as nvn_mtl.m does (Celeste's MonoGame keeps NVN's default lower-left origin)
 int vk_window_bottom_up(void) { return g_lower_left && g_flipy; }
 static void state_reset(void) {
@@ -187,4 +187,4 @@ static void x_read(void) { cpu_ready_config(); const char *c = getenv("DM_VK_CB_
     g_x_nskipvs = 0; for (const char *q = getenv("DM_VK_X_SKIPVS"); q && *q && g_x_nskipvs < 8;) { char *n; uint64_t v = strtoull(q, &n, 16); if (n == q) break; if (v) g_x_skipvs[g_x_nskipvs++] = v; q = *n ? n + 1 : n;  }
     g_x_nskipfs = 0; for (const char *q = getenv("DM_VK_X_SKIPFS"); q && *q && g_x_nskipfs < 16;) { char *n; uint64_t v = strtoull(q, &n, 16); if (n == q) break; if (v) g_x_skipfs[g_x_nskipfs++] = v; q = *n ? n + 1 : n; }
     g_x_cutfs = (e = getenv("DM_VK_X_CUTFS")) ? strtoull(e, NULL, 16) : 0;
-    g_fast_load = !((e = getenv("DM_VK_FAST_LOAD")) && !atoi(e)); }
+    g_fast_load = ((e = getenv("DM_VK_FAST_LOAD")) && atoi(e) != 0); }

@@ -524,7 +524,7 @@ static void spv_fp16_op_range(uint32_t op, uint32_t n, uint32_t *lo, uint32_t *h
 }
 static uint32_t *spv_fp16_relax(uint32_t *w, uint32_t *nw_io) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("DM_VK_FP16"); on = !(e && !atoi(e)); }
+    if (on < 0) { const char *e = getenv("DM_VK_FP16"); on = (e && atoi(e) != 0); }
     uint32_t nw = *nw_io;
     if (!on || !w || nw < 20 || w[0] != 0x07230203u) return w;
     uint32_t bound = w[3];

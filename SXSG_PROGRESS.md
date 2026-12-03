@@ -98,6 +98,9 @@
 - **Исправление `FP16 RelaxedPrecision` и узких барьеров без отката оптимизаций (`opt26b`, `SonicXShadowGenerations-shadow120-1080-opt26b.apk`, `versionCode=10`):**
   - **Двунаправленный dataflow-анализ `spv_fp16_relax()` (`gfx_vk_shader.c`, `DM_VK_FP16=1`):** вместо однопроходной проверки добавлен 8-итерационный forward+backward распространитель через `OpVariable` (`Function`/`Private`), `OpStore`/`OpLoad`, `OpAccessChain`, `OpVectorShuffle`, `OpCompositeConstruct`/`Extract`/`Insert`, `OpSelect` и `OpPhi`. В строгом **FP32** теперь гарантированно остаются: все `Input`-переменные фрагментного шейдера и `FragCoord`, любые вычисления до `OpImageSample*`/`OpImageFetch`/`OpImageGather`/`OpImageQueryLod` (UV-координаты, IBL-кубмапы колец, 3D Light Fields декораций), `OpImageFetch`/`OpImageRead`/`OpBitcast`/целочисленные преобразования и производные (`DPdx`/`DPdy`/`Fwidth`), `FDiv`/`FRem`/`FMod`, `Pow`/`Exp`/`Log`/`Sqrt`/`Normalize`/`Reflect`/`Refract`, `OpDot`, матричные операции, сравнения/`OpIsNan`, `StorageBuffer`/`OpFunctionCall`/атомарные операции; при этом безопасная ALU-математика цвета (`FAdd`/`FSub`/`FMul`/`Fma`/`FMix`/`FClamp`/`FMin`/`FMax` и др.) по-прежнему получает `RelaxedPrecision` (`FP16`).
   - **Усиление `DM_VK_NARROW_BAR=1` (`gfx_vk_core.c`, `gfx_vk_exec_draws.inc`):** в узкий межпроходный барьер добавлены `VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT` (источник) и `VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT` (приёмник), а учёт `g_pass_wmem` на быстром пути `prepare_draw` сделан безусловным (не только при `g_order_keep`). Все оптимизации `opt25`/`opt26` (`DM_VK_FP16`, `DM_VK_FAST_LOAD`, `DM_VK_NARROW_BAR`, прямая пре-ротация, FSR 1.0, auto-lazy pools, адаптивные `spin`/`cb_draws`/`pq_max`) сохранены включёнными.
+- **Перевод `DM_VK_FP16`, `DM_VK_FAST_LOAD` и `DM_VK_NARROW_BAR` в opt-in (`opt26c`, `SonicXShadowGenerations-shadow120-1080-opt26c.apk`, `versionCode=11`):**
+  - В `opt26b` выявлено, что мутация SPIR-V (`DM_VK_FP16=1`) инвалидирует 28 МБ кэш пайплайнов Turnip (`vk_pipeline_cache`) и заставляет 3 потока `prewarm` компилировать 1 249 пайплайнов на входе в уровень (скачок CPU до 105–106 °C), а также меняет IBL/bloom/light-field точность в шейдерах.
+  - Переключатели `DM_VK_FP16` (`gfx_vk_shader.c`), `DM_VK_FAST_LOAD` (`gfx_vk_exec_state.inc`) и `DM_VK_NARROW_BAR` (`gfx_vk_core.c`, с сохранением правок надёжности) и их значения по умолчанию в `settings.tsv` переведены в `0` (opt-in через `env.txt`), возвращая 100% попадание в кэш Turnip и исходную FP32-точность освещения колец, лазеров и декораций при полном сохранении безопасных оптимизаций: прямой пре-ротации, AMD FSR 1.0 EASU+RCAS + меню `FSR: Off/Low/High`, auto-lazy multi-chunk пулов, защиты 2+6 SoC и адаптивных `DM_SVC_SPIN_US`/`DM_VK_CB_DRAWS`/`DM_VK_PQ_MAX`.
 
 ---
 
@@ -113,8 +116,8 @@
 - [x] **Этап 8 (`opt23` + `opt23b` + `opt23c` + `opt23d`):** Фикс управления в воздухе (Classic + Modern 2D/3D: воздушный `CheckAirBrake` `0x01c485a0` / `0x01c51498` -> `0.05f`, `CCorrectOnAir` `0.99f -> 0.90f`), фикс 103 °C перегрева и возврат `FIFO` (`opt23b`), `opt23c` (parked-gated `DM_SVC_SPIN_US=16/8`, 8-поточный ADPF + 60 FPS headroom для Sonic, быстрый re-poll `vkGetRefreshCycleDurationGOOGLE`), и `opt23d` (`DM_NVN_ACQ_REPLAYED=1`, `DM_VK_PQ_MAX=1`, `0.00831f`, slerp `0x01c5a694`).
 - [x] **Этап 9 (`opt24` + `opt24b` — Лаунчер первого запуска):**
   - Экран первого запуска (`LauncherActivity`: выбор `.nsp`, выбор `prod.keys`, кнопка «Распаковать» — нативная распаковка Shadow + Sonic NCA/BKTR-LZ4, реконструкция `mods/` через `SXMP`, установка вшитых `shaders.dmsv`, автозапуск `GameActivity`); при наличии данных лаунчер сразу переходит в игру. В `opt24b` добавлен `libc++_shared.so` в APK для корректной загрузки Turnip на Adreno 6xx и др. устройствах без системного `libc++_shared.so`.
-- [x] **Этап 10 (`opt25` + `opt25b` + `opt25c` + `opt26` + `opt26b` — Крупный релизный патч производительности и FSR 1.0):**
-  - Auto-lazy multi-chunk pools (`zc_uncached() || zc_low_ram()`), защита планировщика на 2+6 SoC и адаптивный `DM_SVC_SPIN_US` (< 2600 MHz), авто-`LOAD_OP_DONT_CARE` на полноэкранных непрозрачных проходах (`DM_VK_FAST_LOAD`), живой переключатель `FSR` (`Off` / `Low` / `High` на всех разрешениях, дефолт `Off` на `>= 2600 MHz` и `Low` на `< 2600 MHz`), прямая пре-ротация в Present без `g_rot.img`, полноценный **AMD FSR 1.0 (`EASU 12-tap + RCAS`)**, исправленный авто-`FP16 RelaxedPrecision` с двунаправленным dataflow-анализом (`DM_VK_FP16=1`), усиленные узкие графические барьеры (`DM_VK_NARROW_BAR=1`) и адаптивное перекрытие `DM_VK_CB_DRAWS=128` / `DM_VK_PQ_MAX=2` на `< 2600 MHz`.
+- [x] **Этап 10 (`opt25` + `opt25b` + `opt25c` + `opt26` + `opt26b` + `opt26c` — Крупный релизный патч производительности и FSR 1.0):**
+  - Auto-lazy multi-chunk pools (`zc_uncached() || zc_low_ram()`), защита планировщика на 2+6 SoC и адаптивный `DM_SVC_SPIN_US` (< 2600 MHz), живой переключатель `FSR` (`Off` / `Low` / `High` на всех разрешениях, дефолт `Off` на `>= 2600 MHz` и `Low` на `< 2600 MHz`), прямая пре-ротация в Present без `g_rot.img`, полноценный **AMD FSR 1.0 (`EASU 12-tap + RCAS`)**, адаптивное перекрытие `DM_VK_CB_DRAWS=128` / `DM_VK_PQ_MAX=2` на `< 2600 MHz`; экспериментальные внутриигровые мутаторы (`DM_VK_FP16`, `DM_VK_FAST_LOAD`, `DM_VK_NARROW_BAR`) переведены в opt-in (`0` по умолчанию в `opt26c`) для 100% попадания в кэш Turnip и исходного FP32-освещения колец/лазеров/декораций.
 - [ ] **Этап 11 (Опционально):**
   - Перенести оффсеты Sonic Generations v0 (`cf18321e388fe490cdf35e548c70716f`) на Sonic v1 (`d91c67509c6aed8d949e33c6b1aee307`), подтягивать при необходимости обновления из `upstream`.
 
@@ -138,32 +141,32 @@
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 \
   --ndk /data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-  --release --adrenotools --out .work/shadow1080-opt26b
+  --release --adrenotools --out .work/shadow1080-opt26c
 ```
 
-### Сборка APK `opt26b` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
+### Сборка APK `opt26c` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/tools/pack_sxsg_apk.py \
-  --libdmhost .work/shadow1080-opt26b/libdmhost.so \
-  --adrenotools-dir .work/shadow1080-opt26b \
+  --libdmhost .work/shadow1080-opt26c/libdmhost.so \
+  --adrenotools-dir .work/shadow1080-opt26c \
   --sxmp .work/sxsg-opt24/sxsg_mods.bin \
   --shadow-shaders .work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv \
   --sonic-shaders .work/sxsg-sonic-input/01005EA01C0FC001_build/android/shaders.dmsv \
-  --version-code 10 \
-  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt26b.apk
+  --version-code 11 \
+  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt26c.apk
 ```
 
 ### Проверка целостности и подписи APK
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 /data/data/com.termux/files/home/Android/Sdk/build-tools/36.0.0/apksigner verify \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt26b.apk
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt26c.apk
 ```
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'pm install -r /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt26b.apk'
+su -c 'pm install -r /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt26c.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)

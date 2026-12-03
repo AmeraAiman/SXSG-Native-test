@@ -1521,7 +1521,7 @@ static _Thread_local VkCommandBuffer tl_bar_cb;
 static _Thread_local int tl_bar_state;   // 0 = dirty/active pass or unknown, 1 = full ALL_COMMANDS barrier, 2 = graphics pass just ended
 static int narrow_bar_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("DM_VK_NARROW_BAR"); on = !(e && !atoi(e)); }
+    if (on < 0) { const char *e = getenv("DM_VK_NARROW_BAR"); on = (e && atoi(e) != 0); }
     return on;
 }
 void vk_barrier_dirty(void) { tl_bar_cb = VK_NULL_HANDLE; tl_bar_state = 0; }
