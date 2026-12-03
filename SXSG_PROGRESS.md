@@ -76,6 +76,10 @@
   - **Устранено накопление очередей NVN/Present на 120 FPS (`front_android.c`, `loader.c`):** в блоке `g_program_index == 1` удалён `DM_NVN_ACQ_REPLAYED=0` (включён дефолт `=1`), снижен `DM_VK_PQ_MAX` с `"2"` до `"1"`, а `g_sonic_target_dt_bits` на 120 FPS изменён с `0.00826f` на `0.00831f` (ближе к 8.333 мс vsync без набивания очередей реплея и swapchain).
   - **Масштабирование slerp/поворота ориентации (`loader.c`):** добавлен патч `0x01c5a694u` в `CPlayerSpeedPostureCommon::Update` (`0x72a7b988u` — `0.1f` при 120 FPS вместо `0.2f`, с возвратом к стоковому `0x72a7c988u` на 30/60 FPS).
   - **Маркер лога (`loader.c`):** `[fps] sonic 120fps opt23d clean physics+camera+air/turn/brake+spin/adpf/fifo+queue patches active`.
+- **Лаунчер первого запуска и распаковка NSP прямо на устройстве (`opt24`):**
+  - **Нативный экстрактор NSP/NCA3 + IVFC + BKTR-LZ4 + `SXMP` (`nsp_extract.h`, `nsp_extract.c`, `nsp_extract_jni.c`):** прямо на Android расшифровывает оба Program NCA (`01005ea01c0fc000` Shadow и `01005ea01c0fc001` Sonic) с помощью пользовательского `prod.keys` (AES-128-XTS, AES-128-CTR с аппаратным ARMv8 Crypto ускорением и C-фоллбэком, BKTR LZ4 CompressedStorage для Sonic RomFS), патчит ExeFS NSO в побитно точные `mods/*.patched.bin` + `*.tsv` через компактный дифф-пакет `assets/patches/sxsg_mods.bin` (~488 КБ, генератор `nxnative/dm/android/tools/make_sxsg_modpatch.py`), устанавливает встроенные `assets/shaders/{shadow,sonic}.dmsv`, `env.txt` (если ещё не создан) и `nx2a-data.json`.
+  - **Минималистичный UI первого запуска (`LauncherActivity.java`, `NspExtractor.java`, `mkapk.py --setup-launcher`):** при отсутствии данных игры открывает экран с выбором `.nsp`, `prod.keys` и кнопкой «Распаковать» (+ прогресс-бар); по завершении автоматически запускает `GameActivity` (`finish()`), а при наличии распакованных файлов сразу переходит в игру без показа лаунчера.
+  - **Сборщик самодостаточного APK (`pack_sxsg_apk.py`, `versionCode=4`, `SonicXShadowGenerations-shadow120-1080-opt24.apk`, ~178 МБ):** компилирует `classes.dex`, вшивает `sxsg_mods.bin`, `shadow.dmsv`, `sonic.dmsv`, темы геймпада, `libvulkan_freedreno.so` + `libadrenotools`.
 
 ---
 
@@ -89,8 +93,8 @@
 - [x] **Этап 6 (`opt21`):** Синхронное исправление задержки управления ходьбой/поворотами Classic + Modern Sonic (`UpdateYaw` + `BrakeHelper` + 5× `CheckBrake` `0.1f -> 0.05f`, удаление рассинхрона `0.02f` на `0x1c4f944`) и затухания 2D-ввода в воздухе (`CCorrectOnAir` `0.98f -> 0.99f`).
 - [x] **Этап 7 (`opt22`):** Удаление полос на геймпаде в обоих играх (`redraw_sxsg_themes.py`), снижение задержки ввода (`DM_VK_SWAP_IMAGES=3`, `DM_VK_PQ_MAX=1`, `0.00826f`), и оптимизации под 30/60/120 FPS (`0x12e40d0`).
 - [x] **Этап 8 (`opt23` + `opt23b` + `opt23c` + `opt23d`):** Фикс управления в воздухе (Classic + Modern 2D/3D: воздушный `CheckAirBrake` `0x01c485a0` / `0x01c51498` -> `0.05f`, `CCorrectOnAir` `0.99f -> 0.90f`), фикс 103 °C перегрева и возврат `FIFO` (`opt23b`), `opt23c` (parked-gated `DM_SVC_SPIN_US=16/8`, 8-поточный ADPF + 60 FPS headroom для Sonic, быстрый re-poll `vkGetRefreshCycleDurationGOOGLE`), и `opt23d` (`DM_NVN_ACQ_REPLAYED=1`, `DM_VK_PQ_MAX=1`, `0.00831f`, slerp `0x01c5a694`).
-- [ ] **Этап 9 (`opt24` — Лаунчер первого запуска):**
-  - Экран первого запуска (появляется только пока игры не распакованы): выбор NSP, выбор `prod.keys`, кнопка «Распаковать» — распаковка обоих NCA (Shadow + Sonic), патч NSO + привязка вшитого `shaders.dmsv`, затем автозапуск игры; при последующих запусках лаунчер больше не показывается.
+- [x] **Этап 9 (`opt24` — Лаунчер первого запуска):**
+  - Экран первого запуска (`LauncherActivity`: выбор `.nsp`, выбор `prod.keys`, кнопка «Распаковать» — нативная распаковка Shadow + Sonic NCA/BKTR-LZ4, реконструкция `mods/` через `SXMP`, установка вшитых `shaders.dmsv`, автозапуск `GameActivity`); при наличии данных лаунчер сразу переходит в игру.
 - [ ] **Этап 10 (Опционально):**
   - Перенести оффсеты Sonic Generations v0 (`cf18321e388fe490cdf35e548c70716f`) на Sonic v1 (`d91c67509c6aed8d949e33c6b1aee307`), подтягивать при необходимости обновления из `upstream`.
 
@@ -101,56 +105,42 @@
 2. **НЕ менять `0x00e7d1b8`** (`input.m_minDeltaTime` в `checkSupport` должен оставаться `1/60.0f`): в `hkSimplexSolverSolve` это верхний предел `elapsed_time`, его уменьшение ломает солвер раньше времени.
 3. **НЕ менять `0x01b99130`** (`CheckGround` `60.0f`): уменьшает глубину притягивания к земле вдвое.
 4. **НЕ допускать рассинхрона порога входа в торможение (`CheckBrake` callers, напр. `0x01c4f944/48`) и порога выхода по скорости в `BrakeHelper` (`0x01c5f818/1c`)**, и **НЕ менять `0x01c5f858`** в `BrakeHelper` (там `0.1f` — мёртвая зона стика, а не скорость).
-5. В APK файлы `lib/arm64-v8a/libvulkan_freedreno.so` и `classes.dex` (`36704` байт) **должны** храниться без сжатия (`ZIP_STORED`, `compress=0`).
+5. В APK нативные библиотеки (`libvulkan_freedreno.so`, `libdmhost.so`) и `classes.dex` **должны** храниться без сжатия (`ZIP_STORED`, `compress=0`).
 6. **Не запускать** игру из скриптов агента и **не менять** `/sdcard/Android/data/org.nx2a.t01005ea01c0fc000/files/settings.txt` автоматически.
-7. **Что не хранится в Git (только локально):** `.work/` (APK, сборки `libdmhost.so`, распакованные NSO `main.patched.bin`) и ключ подписи `/data/data/com.termux/files/home/.config/nx2android/signing-key.json`.
+7. **Что не хранится в Git (только локально):** `.work/` (APK, сборки `libdmhost.so`, `sxsg_mods.bin`, распакованные NSO `main.patched.bin`, `shaders.dmsv`) и ключ подписи `/data/data/com.termux/files/home/.config/nx2android/signing-key.json`.
 
 ---
 
 ## 5. Рабочие команды для продолжения
 
-### Сборка `libdmhost.so`
+### Сборка `libdmhost.so` и `sxsg_mods.bin`
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 ANDROID_NDK_HOME=/data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 --lib --release --out .work/shadow1080-opt23d
+python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 --lib --release --out .work/shadow1080-opt24
 ```
 
-### Перепаковка APK с обновлённым `libdmhost.so`
+### Сборка APK `opt24` (с лаунчером первого запуска, шейдерами и `sxsg_mods.bin`)
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
-python3 nxnative/dm/android/apk/apkdriver.py \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23c.apk \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23d.apk \
-  /data/data/com.termux/files/home/.config/nx2android/signing-key.json \
-  --host .work/shadow1080-opt23d/libdmhost.so
+python3 nxnative/dm/android/tools/pack_sxsg_apk.py \
+  --libdmhost .work/shadow1080-opt24/libdmhost.so \
+  --sxmp .work/sxsg-opt24/sxsg_mods.bin \
+  --shadow-shaders .work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv \
+  --sonic-shaders .work/sxsg-sonic-input/01005EA01C0FC001_build/android/shaders.dmsv \
+  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt24.apk
 ```
 
-### Проверка целостности APK (SHA-256 `libdmhost.so`, Turnip и `classes.dex`)
+### Проверка целостности и подписи APK
 ```bash
-python3 - <<'EOF'
-import hashlib, zipfile
-apk = "/data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23d.apk"
-built = "/data/data/com.termux/files/home/nx2android/.work/shadow1080-opt23d/libdmhost.so"
-h_built = hashlib.sha256(open(built, "rb").read()).hexdigest()
-with zipfile.ZipFile(apk) as z:
-    for name in ("lib/arm64-v8a/libdmhost.so", "lib/arm64-v8a/libvulkan_freedreno.so", "classes.dex"):
-        info = z.getinfo(name)
-        raw = z.read(name)
-        print(f"{name}: size={info.file_size} compress={info.compress_type} sha256={hashlib.sha256(raw).hexdigest()[:16]}")
-        if name == "lib/arm64-v8a/libdmhost.so":
-            assert hashlib.sha256(raw).hexdigest() == h_built
-        if name == "classes.dex":
-            assert info.file_size == 36704 and info.compress_type == 0
-        if name == "lib/arm64-v8a/libvulkan_freedreno.so":
-            assert info.compress_type == 0
-print("ALL APK CHECKS PASSED")
-EOF
+cd /data/data/com.termux/files/home/nx2android && \
+/data/data/com.termux/files/home/Android/Sdk/build-tools/36.0.0/apksigner verify \
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt24.apk
 ```
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'pm install -r /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23d.apk'
+su -c 'pm install -r /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt24.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)

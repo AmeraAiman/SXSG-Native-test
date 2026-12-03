@@ -14,6 +14,7 @@ _p.add_argument('--icon-bg', help='the adaptive icon\'s background layer (a PNG,
 _p.add_argument('--asset', action='append', default=[], metavar='NAME=FILE', help='a file the app reads with AAssetManager as NAME (assets/NAME in the APK): the gamepad theme')
 _p.add_argument('--dex', help='optional classes.dex for a custom NativeActivity')
 _p.add_argument('--companion-program', action='store_true', help='register ProgramActivity in process :program1 for ExecuteProgram 1')
+_p.add_argument('--setup-launcher', action='store_true', help='make org.nx2a.LauncherActivity the MAIN/LAUNCHER entry and GameActivity internal')
 _p.add_argument('--activity', default='android.app.NativeActivity', help='NativeActivity class name')
 _p.add_argument('--release', action='store_true', help='not debuggable')
 _p.add_argument('--game-mode-performance', action='store_true', help='declare Performance Game Mode (requires the native NVN pacing policy)')
@@ -23,6 +24,8 @@ PKG, LIB, LABEL = ARGS.package, ARGS.lib, ARGS.label
 if ARGS.activity != 'android.app.NativeActivity' and not ARGS.dex: _p.error('--activity requires --dex')
 if ARGS.companion_program and (not ARGS.dex or ARGS.activity != 'org.nx2a.GameActivity'):
     _p.error('--companion-program requires the org.nx2a.GameActivity dex')
+if ARGS.setup_launcher and (not ARGS.dex or ARGS.activity != 'org.nx2a.GameActivity'):
+    _p.error('--setup-launcher requires the org.nx2a.GameActivity dex')
 if bool(ARGS.icon_fg) != bool(ARGS.icon_bg) or (ARGS.icon_fg and not ARGS.icon): _p.error('--icon-fg and --icon-bg go together, with --icon')
 MIN_SDK, TARGET_SDK = 29, 36
 ANDROID_NS = 'http://schemas.android.com/apk/res/android'
@@ -72,13 +75,20 @@ MANIFEST = ('manifest', [(False, 'package', PKG), (True, 'versionCode', ARGS.ver
         # #294: opt in only with the matching native performance policy; this mode replaces OEM interventions.
         ('meta-data', [(True, 'name', 'android.game_mode_config'), (True, 'resource', ('ref', GAME_MODE_ID))], []),
         ('meta-data', [(True, 'name', 'com.android.app.gamemode.performance.enabled'), (True, 'value', True)], []),   # Android 12, before XML config
-        ] if ARGS.game_mode_performance else []) + [
+        ] if ARGS.game_mode_performance else []) + ([(
+        'activity', [(True, 'name', 'org.nx2a.LauncherActivity'), (True, 'exported', True), (True, 'configChanges', ('hex', CONFIG_CHANGES))] + ([(True, 'screenOrientation', 6)] if ARGS.landscape else []), [
+            ('intent-filter', [], [
+                ('action', [(True, 'name', 'android.intent.action.MAIN')], []),
+                ('category', [(True, 'name', 'android.intent.category.LAUNCHER')], [])])]),
+        ('activity', [(True, 'name', ARGS.activity), (True, 'exported', False), (True, 'configChanges', ('hex', CONFIG_CHANGES))] + ([(True, 'screenOrientation', 6)] if ARGS.landscape else []), [
+            ('meta-data', [(True, 'name', 'android.app.lib_name'), (True, 'value', LIB)], [])])
+        ] if ARGS.setup_launcher else [
         ('activity', [(True, 'name', ARGS.activity), (True, 'exported', True), (True, 'configChanges', ('hex', CONFIG_CHANGES))] + ([(True, 'screenOrientation', 6)] if ARGS.landscape else []), [
             ('meta-data', [(True, 'name', 'android.app.lib_name'), (True, 'value', LIB)], []),
             ('intent-filter', [], [
                 ('action', [(True, 'name', 'android.intent.action.MAIN')], []),
                 ('category', [(True, 'name', 'android.intent.category.LAUNCHER')], [])])]),
-        ] + ([('activity', [(True, 'name', 'org.nx2a.ProgramActivity'), (True, 'process', ':program1'), (True, 'exported', False), (True, 'configChanges', ('hex', CONFIG_CHANGES)), (True, 'screenOrientation', 6)], [
+        ]) + ([('activity', [(True, 'name', 'org.nx2a.ProgramActivity'), (True, 'process', ':program1'), (True, 'exported', False), (True, 'configChanges', ('hex', CONFIG_CHANGES)), (True, 'screenOrientation', 6)], [
             ('meta-data', [(True, 'name', 'android.app.lib_name'), (True, 'value', LIB)], [])])] if ARGS.companion_program else []))])
 
 def axml(root):
