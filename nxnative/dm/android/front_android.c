@@ -1791,7 +1791,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_SXS_FAST_SSSS", "1", 0);
         setenv("DM_SXS_FAST_AO", "1", 0);
         setenv("DM_VK_SWAP_IMAGES", "3", 0);
-        setenv("DM_VK_PQ_MAX", "2", 0);
+        setenv("DM_VK_PQ_MAX", "1", 0);
     }
     { g_program_index = (int)(DM_GAME_PROGRAM_ID & 0xfffu);
       // FindClass from this native callback can use the system class loader, which
@@ -1816,9 +1816,9 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
           if (g_program_index == 1) {
               // Sonic Generations: 15-worker-thread engine + 2-texture NVN swapchain.
               // Short spin handoff (16 us, parked-gated wake in hle_thread.c) avoids futex stalls
-              // across Hedgehog Engine job barriers while overlapping CPU frame with async replay.
+              // across Hedgehog Engine job barriers while keeping acquire synchronized with replay
+              // (default DM_NVN_ACQ_REPLAYED=1) to prevent input queue stuffing at 120 FPS.
               setenv("DM_SVC_SPIN_US", "16", 0);
-              setenv("DM_NVN_ACQ_REPLAYED", "0", 0);
           } else {
               setenv("DM_SVC_SPIN_US", "8", 0);
           }

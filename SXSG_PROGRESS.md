@@ -72,6 +72,10 @@
   - **Полное покрытие ADPF для 15 рабочих потоков и запас частот на 60 FPS (`perf_android.c`):** в `hint_threads_scan()` увеличено число слотов ADPF для Sonic до всех `8` (`max_extra=7`, порог активности `8%`), при `>= 12 ms` период перескана снижен со 300 до 150 кадров, а для Sonic при 60 FPS в холодном режиме (`soc < 72 °C`, `bat < 39 °C`) задан target `85%` (`14.17 ms`), чтобы частоты CPU/GPU не падали перед тяжёлыми участками (`1000–2255` draw calls).
   - **Мгновенный ре-полл частоты экрана при смене FPS (`gfx_vk_present.c`):** `pace_desired()` отслеживает смену `requested_ns` (`120 <-> 60 <-> 30 Гц`) и опрашивает `vkGetRefreshCycleDurationGOOGLE` каждый кадр (первые 30 кадров) вместо паузы в 120 кадров (`9 resyncs -> 0`).
   - **Маркер лога (`loader.c`):** `[fps] sonic 120fps opt23c clean physics+camera+air/turn/brake+spin/adpf/fifo patches active`.
+- **Фикс отзывчивости управления Sonic Generations на 120 FPS (`opt23d`):**
+  - **Устранено накопление очередей NVN/Present на 120 FPS (`front_android.c`, `loader.c`):** в блоке `g_program_index == 1` удалён `DM_NVN_ACQ_REPLAYED=0` (включён дефолт `=1`), снижен `DM_VK_PQ_MAX` с `"2"` до `"1"`, а `g_sonic_target_dt_bits` на 120 FPS изменён с `0.00826f` на `0.00831f` (ближе к 8.333 мс vsync без набивания очередей реплея и swapchain).
+  - **Масштабирование slerp/поворота ориентации (`loader.c`):** добавлен патч `0x01c5a694u` в `CPlayerSpeedPostureCommon::Update` (`0x72a7b988u` — `0.1f` при 120 FPS вместо `0.2f`, с возвратом к стоковому `0x72a7c988u` на 30/60 FPS).
+  - **Маркер лога (`loader.c`):** `[fps] sonic 120fps opt23d clean physics+camera+air/turn/brake+spin/adpf/fifo+queue patches active`.
 
 ---
 
@@ -84,7 +88,7 @@
 - [x] **Этап 5 (`opt20`):** Исправление бесконечного цикла на уровне Модерн Соника (`0x01890da4/a8` возвращён к стоку `0.001f`) и удаление временной диагностики `T2`/`T3`.
 - [x] **Этап 6 (`opt21`):** Синхронное исправление задержки управления ходьбой/поворотами Classic + Modern Sonic (`UpdateYaw` + `BrakeHelper` + 5× `CheckBrake` `0.1f -> 0.05f`, удаление рассинхрона `0.02f` на `0x1c4f944`) и затухания 2D-ввода в воздухе (`CCorrectOnAir` `0.98f -> 0.99f`).
 - [x] **Этап 7 (`opt22`):** Удаление полос на геймпаде в обоих играх (`redraw_sxsg_themes.py`), снижение задержки ввода (`DM_VK_SWAP_IMAGES=3`, `DM_VK_PQ_MAX=1`, `0.00826f`), и оптимизации под 30/60/120 FPS (`0x12e40d0`).
-- [x] **Этап 8 (`opt23` + `opt23b` + `opt23c`):** Фикс управления в воздухе (Classic + Modern 2D/3D: воздушный `CheckAirBrake` `0x01c485a0` / `0x01c51498` -> `0.05f`, `CCorrectOnAir` `0.99f -> 0.90f`), фикс 103 °C перегрева и возврат `FIFO` (`opt23b`), плюс `opt23c` (parked-gated `DM_SVC_SPIN_US=16/8`, 8-поточный ADPF + 60 FPS headroom для Sonic, быстрый re-poll `vkGetRefreshCycleDurationGOOGLE`).
+- [x] **Этап 8 (`opt23` + `opt23b` + `opt23c` + `opt23d`):** Фикс управления в воздухе (Classic + Modern 2D/3D: воздушный `CheckAirBrake` `0x01c485a0` / `0x01c51498` -> `0.05f`, `CCorrectOnAir` `0.99f -> 0.90f`), фикс 103 °C перегрева и возврат `FIFO` (`opt23b`), `opt23c` (parked-gated `DM_SVC_SPIN_US=16/8`, 8-поточный ADPF + 60 FPS headroom для Sonic, быстрый re-poll `vkGetRefreshCycleDurationGOOGLE`), и `opt23d` (`DM_NVN_ACQ_REPLAYED=1`, `DM_VK_PQ_MAX=1`, `0.00831f`, slerp `0x01c5a694`).
 - [ ] **Этап 9 (`opt24` — Лаунчер первого запуска):**
   - Экран первого запуска (появляется только пока игры не распакованы): выбор NSP, выбор `prod.keys`, кнопка «Распаковать» — распаковка обоих NCA (Shadow + Sonic), патч NSO + привязка вшитого `shaders.dmsv`, затем автозапуск игры; при последующих запусках лаунчер больше не показывается.
 - [ ] **Этап 10 (Опционально):**
@@ -109,25 +113,25 @@
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 ANDROID_NDK_HOME=/data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 --lib --release --out .work/shadow1080-opt23
+python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 --lib --release --out .work/shadow1080-opt23d
 ```
 
 ### Перепаковка APK с обновлённым `libdmhost.so`
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/apk/apkdriver.py \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt22.apk \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23.apk \
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23c.apk \
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23d.apk \
   /data/data/com.termux/files/home/.config/nx2android/signing-key.json \
-  --host .work/shadow1080-opt23/libdmhost.so
+  --host .work/shadow1080-opt23d/libdmhost.so
 ```
 
 ### Проверка целостности APK (SHA-256 `libdmhost.so`, Turnip и `classes.dex`)
 ```bash
 python3 - <<'EOF'
 import hashlib, zipfile
-apk = "/data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23.apk"
-built = "/data/data/com.termux/files/home/nx2android/.work/shadow1080-opt23/libdmhost.so"
+apk = "/data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23d.apk"
+built = "/data/data/com.termux/files/home/nx2android/.work/shadow1080-opt23d/libdmhost.so"
 h_built = hashlib.sha256(open(built, "rb").read()).hexdigest()
 with zipfile.ZipFile(apk) as z:
     for name in ("lib/arm64-v8a/libdmhost.so", "lib/arm64-v8a/libvulkan_freedreno.so", "classes.dex"):
@@ -146,7 +150,7 @@ EOF
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'pm install -r /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23.apk'
+su -c 'pm install -r /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt23d.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)

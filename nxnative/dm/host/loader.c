@@ -730,7 +730,7 @@ void dm_game_fps_patch(int fps) {
         }
     } else {
         int sonic_v0 = !strcmp(main->build_id, "cf18321e388fe490cdf35e548c70716f");
-        uint32_t dt_bits = fps == 120 ? sonic_f32_bits(0.00826f)
+        uint32_t dt_bits = fps == 120 ? sonic_f32_bits(0.00831f)
                          : fps == 60  ? sonic_f32_bits(0.01575f)
                                       : 0x3d020821u;
         atomic_store_explicit(&g_sonic_target_dt_bits, dt_bits, memory_order_release);
@@ -891,6 +891,11 @@ void dm_game_fps_patch(int fps) {
                 {0x529c2908u, 0x528e1488u, 0x528cccc8u}};
             words[n++] = (game_code_word){main, 0x01c67a6cu, fps == 120 ? 0x72a7ecc8u : 0x72a7ef48u,
                 {0x72a7ef48u, 0x72a7efa8u, 0x72a7ecc8u}};
+            // 10. Halve CPlayerSpeedPostureCommon::Update (0x01c5a694) unscaled per-frame
+            //     orientation slerp/yaw blend factor from 0.2f (0x3e4ccccd) to 0.1f (0x3dcccccd)
+            //     at 120 FPS so character orientation [x19+0x550] matches 60 FPS real-time rate.
+            words[n++] = (game_code_word){main, 0x01c5a694u, fps == 120 ? 0x72a7b988u : 0x72a7c988u,
+                {0x72a7c988u, 0x72a7b988u}};
         }
     }
     for (int i = 0; i < g_nmod; i++) {
@@ -904,7 +909,7 @@ void dm_game_fps_patch(int fps) {
     if (!game_code_apply_words(words, n, fps)) return;
     LOG("[fps] applied verified Sonic X Shadow %s 1.0.x game patch: %d fps%s", shadow ? "Shadow" : "Sonic", fps, requested == 0 ? " (stock reset)" : "");
     if (sonic && fps == 120 && !strcmp(main->build_id, "cf18321e388fe490cdf35e548c70716f")) {
-        LOG("[fps] sonic 120fps opt23c clean physics+camera+air/turn/brake+spin/adpf/fifo patches active");
+        LOG("[fps] sonic 120fps opt23d low-latency+physics+camera+air/turn/brake+spin/adpf/fifo patches active");
     }
 }
 
