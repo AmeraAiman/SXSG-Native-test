@@ -294,25 +294,45 @@ void dm_perf_frame_cost(int64_t replay_ns, int64_t gpu_ns) { g_frame_cost = repl
 // longer step's pacing, left out of the work judged over the period (counted, every frame at 40 or 30 fps was over the game's period and signalled)
 static int g_soc_c = -1000, g_bat_c = -1000; static int64_t g_temp_ts;
 static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_t target) {
-    if (H.report2) {
-        AWorkDuration *d = g_wd;
-        H.wd_start(d, now - w); H.wd_total(d, w); H.wd_cpu(d, w > pq ? w - pq : 0); H.wd_gpu(d, g_frame_gpu > 0 ? g_frame_gpu : 0); if (H.report2(g_hint, d)) H.report(g_hint, w);
-    } else H.report(g_hint, w);
-    static int over; static int64_t last;
     if (now - g_temp_ts > 2000000000ll) { g_temp_ts = now; dm_android_temps(&g_soc_c, &g_bat_c); }
     int sonic = dm_program_index() == 1;
+    int64_t cpu_w = w > pq ? w - pq : 0;
+    int64_t gpu_w = g_frame_gpu > 0 ? g_frame_gpu : 0;
+    int64_t rep_w = w, rep_cpu = cpu_w, rep_gpu = gpu_w;
+    int hot_hi = (g_soc_c >= 82 || g_bat_c >= 42);
+    int hot_mid = !hot_hi && (g_soc_c >= 75 || g_bat_c >= 40);
+    if (hot_hi) {
+        int64_t cap = target * 65 / 100, ccap = target * 50 / 100;
+        if (rep_w > cap) rep_w = cap;
+        if (rep_cpu > ccap) rep_cpu = ccap;
+        if (rep_gpu > cap) rep_gpu = cap;
+    } else if (hot_mid) {
+        int64_t cap = target * 85 / 100, ccap = target * 65 / 100;
+        if (rep_w > cap) rep_w = cap;
+        if (rep_cpu > ccap) rep_cpu = ccap;
+        if (rep_gpu > cap) rep_gpu = cap;
+    } else if (!sonic && gpu_w > target * 85 / 100 && cpu_w < target * 75 / 100) {
+        // GPU-bound frame with fast CPU: do not report total > target and push Prime cores to max boost.
+        int64_t cap = target * 90 / 100;
+        if (rep_w > cap) rep_w = cpu_w < cap ? cpu_w : cap;
+    }
+    if (H.report2) {
+        AWorkDuration *d = g_wd;
+        H.wd_start(d, now - rep_w); H.wd_total(d, rep_w); H.wd_cpu(d, rep_cpu); H.wd_gpu(d, rep_gpu);
+        if (H.report2(g_hint, d)) H.report(g_hint, rep_w);
+    } else H.report(g_hint, rep_w);
+    static int over; static int64_t last;
     int hi_rate = target < 12000000ll;
     int64_t thresh = hi_rate ? target * (sonic ? 105 : 125) / 100 : target * 105 / 100;
     int64_t cool_ns = hi_rate ? (sonic ? 750000000ll : 3000000000ll) : 500000000ll;
     int need_over = (hi_rate && !sonic) ? 5 : 3;
     int gpu_pct = (hi_rate && sonic) ? 65 : 70;
-    int soc_lim = sonic ? 78 : 75, bat_lim = 40;
-    int64_t cpu_w = w > pq ? w - pq : 0;
+    int soc_lim = sonic ? 74 : 68, bat_lim = 39;
     int64_t worst = w - pace > g_frame_gpu ? w - pace : g_frame_gpu;
     over = worst > thresh ? over + 1 : 0;
     bool want_cpu = cpu_w > target * 75 / 100 || g_frame_gpu <= target * 70 / 100;
     bool want_gpu = g_frame_gpu > target * gpu_pct / 100;
-    if (H.increase && over >= need_over && now - last > cool_ns && g_soc_c > -100 && g_bat_c > -100 && g_soc_c < soc_lim && g_bat_c < bat_lim && (want_cpu || want_gpu)) {
+    if (H.increase && !(hot_mid || hot_hi) && over >= need_over && now - last > cool_ns && g_soc_c > -100 && g_bat_c > -100 && g_soc_c < soc_lim && g_bat_c < bat_lim && (want_cpu || want_gpu)) {
         last = now; int r = H.increase(g_hint, want_cpu, want_gpu, "frame over its period");
         static int n; if (n++ < 5) LOG("[perf] ADPF load increase signalled (work %.1f ms, GPU %.1f ms, target %.1f ms)%s", w / 1e6, g_frame_gpu / 1e6, target / 1e6, r ? " refused" : "");
     }
@@ -404,19 +424,24 @@ void dm_perf_frame(double period) {
     if (!g_hint) return;
     if (t - g_temp_ts > 2000000000ll) { g_temp_ts = t; dm_android_temps(&g_soc_c, &g_bat_c); }
     static int thermal_lvl;
+    int prev_tl = thermal_lvl;
     int64_t hint_p = p;
     if (p < 12000000ll) {
-        if (g_soc_c >= 85 || g_bat_c >= 42) thermal_lvl = 2;
-        else if (thermal_lvl == 2 && g_soc_c > -100 && g_soc_c < 78 && g_bat_c < 40) thermal_lvl = 1;
-        else if (thermal_lvl == 0 && (g_soc_c >= 76 || g_bat_c >= 40)) thermal_lvl = 1;
-        else if (thermal_lvl == 1 && g_soc_c > -100 && g_soc_c < 70 && g_bat_c < 38) thermal_lvl = 0;
-        if (thermal_lvl == 2) hint_p = p * 120 / 100;
-        else if (thermal_lvl == 1) hint_p = p * 108 / 100;
+        if (g_soc_c >= 82 || g_bat_c >= 42) thermal_lvl = 3;
+        else if (thermal_lvl == 3 && g_soc_c > -100 && g_soc_c < 76 && g_bat_c < 40) thermal_lvl = 2;
+        else if (thermal_lvl < 2 && (g_soc_c >= 75 || g_bat_c >= 40)) thermal_lvl = 2;
+        else if (thermal_lvl == 2 && g_soc_c > -100 && g_soc_c < 70 && g_bat_c < 39) thermal_lvl = 1;
+        else if (thermal_lvl == 0 && (g_soc_c >= 68 || g_bat_c >= 39)) thermal_lvl = 1;
+        else if (thermal_lvl == 1 && g_soc_c > -100 && g_soc_c < 62 && g_bat_c < 37) thermal_lvl = 0;
+        if (thermal_lvl == 3) hint_p = 16666667ll;
+        else if (thermal_lvl == 2) hint_p = p * 160 / 100;
+        else if (thermal_lvl == 1) hint_p = p * 125 / 100;
     } else thermal_lvl = 0;
     if (p >= 12000000ll && p <= 20000000ll && dm_program_index() == 1 &&
         (g_soc_c <= -100 || g_soc_c < 72) && (g_bat_c <= -100 || g_bat_c < 39)) {
         hint_p = p * 85 / 100;   // 14.17 ms ADPF target for 60 FPS Sonic keeps clocks above heavy-draw spikes
     }
+    if (thermal_lvl != prev_tl) LOG("[perf] ADPF thermal tier %d (SoC %d C, bat %d C, target %.2f ms)", thermal_lvl, g_soc_c, g_bat_c, hint_p / 1e6);
     if (hint_p != g_hint_target && H.update) { H.update(g_hint, hint_p); g_hint_target = hint_p; }
 }
 
