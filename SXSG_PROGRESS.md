@@ -86,6 +86,9 @@
   2. **Защита планировщика для 2+6 SoC и адаптивный спин (`perf_android.c`, `front_android.c`):** `dm_perf_replay_thread()` больше не привязывает поток реплея (`DM_PIN_REPLAY`) на 6+-ядерных SoC, если у них `<= 2` быстрых ядра (например, Snapdragon 720G 2+6), сохраняя привязку на 6-ядерном perf-кластере флагманов (Snapdragon 8 Elite); в `front_android.c` добавлена функция `sxsg_cpu_max_mhz()` — для SoC с пиковой частотой `< 2600 MHz` дефолт `DM_SVC_SPIN_US` снижается до `"0"` (Shadow) / `"4"` (Sonic) вместо `"8"` / `"16"`.
   3. **Авто-`LOAD_OP_DONT_CARE` на Adreno GMEM (`gfx_vk.h`, `gfx_vk_shader.c`, `gfx_vk_exec_*.inc`, `settings.tsv`):** добавлен живой переключатель `DM_VK_FAST_LOAD` (дефолт `1`). `spv_is_fsq_vs()` + флаг `fs_discard` в `vkshader_t` распознают первый non-indexed 3-вершинный draw с полноэкранным треугольником (без vertex attributes, без UBO-смещения XY, без discard/`gl_FragDepth`, без depth/stencil test, без blending, маска запись `0xf`, полное покрытие вьюпорта и ножниц) и до `pass_commit()` заменяет `VK_ATTACHMENT_LOAD_OP_LOAD` цветовых таргетов на `VK_ATTACHMENT_LOAD_OP_DONT_CARE`, устраняя лишнее чтение тайлов из DDR на тайловых GPU (Adreno/Mali).
   4. **Однопроходный FidelityFX CAS 1.0 + объединённый Present/Overlay (`shaders/cas.vert`, `shaders/cas.frag`, `gfx_vk_present.c`, `gfx_vk_tex.c`, `settings.tsv`):** добавлены `DM_VK_CAS` (дефолт `1`) и `DM_VK_CAS_SHARP` (`0.35`). Единый `vkCmdBeginRendering` рендерит картинку игры напрямую через 5-tap CAS при апскейле (`cw < dw || ch < dh`) или линейную выборку иначе, совмещая в одном тайловом проходе очистку чёрных полос (`LOAD_OP_CLEAR`), геймпад/HUD/FPS-оверлей (`ov_render`), освобождая view `im->full` в `vk_tex_view_drop_all()`.
+- **Переключатель FSR во вкладке Graphics (`opt25b`, `SonicXShadowGenerations-shadow120-1080-opt25b.apk`, `versionCode=7`):**
+  - В меню паузы на вкладку **Graphics** добавлен живой переключатель `FSR` (`OVM_FSR`, `OVM_PER_TAB=7`, `OVM_FSR_BIT=28` в `overlay_layout.h`, `gfx_vk_present.c`, `front_android.c`).
+  - Переключение работает без перезапуска (`DM_VK_CAS_SHARP=0.35` / `0`, сохраняя быстрый однопроходный present + overlay) и сохраняется в `settings.txt` (`fsr=0/1`). Дефолт по SoC (`graphics_fsr_init`): выключен (`OFF`) на флагманах (`>= 2600 MHz`) и включён (`ON`) на средне-бюджетных SoC (`< 2600 MHz`).
 
 ---
 
@@ -101,8 +104,8 @@
 - [x] **Этап 8 (`opt23` + `opt23b` + `opt23c` + `opt23d`):** Фикс управления в воздухе (Classic + Modern 2D/3D: воздушный `CheckAirBrake` `0x01c485a0` / `0x01c51498` -> `0.05f`, `CCorrectOnAir` `0.99f -> 0.90f`), фикс 103 °C перегрева и возврат `FIFO` (`opt23b`), `opt23c` (parked-gated `DM_SVC_SPIN_US=16/8`, 8-поточный ADPF + 60 FPS headroom для Sonic, быстрый re-poll `vkGetRefreshCycleDurationGOOGLE`), и `opt23d` (`DM_NVN_ACQ_REPLAYED=1`, `DM_VK_PQ_MAX=1`, `0.00831f`, slerp `0x01c5a694`).
 - [x] **Этап 9 (`opt24` + `opt24b` — Лаунчер первого запуска):**
   - Экран первого запуска (`LauncherActivity`: выбор `.nsp`, выбор `prod.keys`, кнопка «Распаковать» — нативная распаковка Shadow + Sonic NCA/BKTR-LZ4, реконструкция `mods/` через `SXMP`, установка вшитых `shaders.dmsv`, автозапуск `GameActivity`); при наличии данных лаунчер сразу переходит в игру. В `opt24b` добавлен `libc++_shared.so` в APK для корректной загрузки Turnip на Adreno 6xx и др. устройствах без системного `libc++_shared.so`.
-- [x] **Этап 10 (`opt25` — Системные оптимизации без урезания графики):**
-  - Auto-lazy multi-chunk pools (`zc_uncached() || zc_low_ram()`), защита планировщика на 2+6 SoC и адаптивный `DM_SVC_SPIN_US` (< 2600 MHz), авто-`LOAD_OP_DONT_CARE` на полноэкранных непрозрачных проходах (`DM_VK_FAST_LOAD`), однопроходный FidelityFX CAS 1.0 + объединённый present/overlay pass (`DM_VK_CAS`, `DM_VK_CAS_SHARP`).
+- [x] **Этап 10 (`opt25` + `opt25b` — Системные оптимизации и переключатель FSR):**
+  - Auto-lazy multi-chunk pools (`zc_uncached() || zc_low_ram()`), защита планировщика на 2+6 SoC и адаптивный `DM_SVC_SPIN_US` (< 2600 MHz), авто-`LOAD_OP_DONT_CARE` на полноэкранных непрозрачных проходах (`DM_VK_FAST_LOAD`), однопроходный FidelityFX CAS 1.0 + объединённый present/overlay pass (`DM_VK_CAS`, `DM_VK_CAS_SHARP`), а также живой переключатель `FSR` во вкладке **Graphics** (`opt25b`, дефолт `OFF` на флагманах `>= 2600 MHz` и `ON` на `< 2600 MHz`).
 - [ ] **Этап 11 (Опционально):**
   - Перенести оффсеты Sonic Generations v0 (`cf18321e388fe490cdf35e548c70716f`) на Sonic v1 (`d91c67509c6aed8d949e33c6b1aee307`), подтягивать при необходимости обновления из `upstream`.
 
@@ -126,32 +129,32 @@
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 \
   --ndk /data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-  --release --adrenotools --out .work/shadow1080-opt25
+  --release --adrenotools --out .work/shadow1080-opt25b
 ```
 
-### Сборка APK `opt25` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
+### Сборка APK `opt25b` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/tools/pack_sxsg_apk.py \
-  --libdmhost .work/shadow1080-opt25/libdmhost.so \
-  --adrenotools-dir .work/shadow1080-opt25 \
+  --libdmhost .work/shadow1080-opt25b/libdmhost.so \
+  --adrenotools-dir .work/shadow1080-opt25b \
   --sxmp .work/sxsg-opt24/sxsg_mods.bin \
   --shadow-shaders .work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv \
   --sonic-shaders .work/sxsg-sonic-input/01005EA01C0FC001_build/android/shaders.dmsv \
-  --version-code 6 \
-  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt25.apk
+  --version-code 7 \
+  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt25b.apk
 ```
 
 ### Проверка целостности и подписи APK
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 /data/data/com.termux/files/home/Android/Sdk/build-tools/36.0.0/apksigner verify \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt25.apk
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt25b.apk
 ```
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'pm install -r /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt25.apk'
+su -c 'pm install -r /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt25b.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)

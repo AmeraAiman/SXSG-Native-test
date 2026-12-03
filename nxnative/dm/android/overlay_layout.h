@@ -157,15 +157,15 @@ void dm_overlay_theme_done(const ov_theme *t);   // the pixels are on the GPU: t
 
 // ---- the pause menu: a panel in the middle of the window: a row of tabs, the open tab's rows, and Resume. Everything is placed in a panel rectangle p
 // (x, y, width, height: the window's for touches, the raster's for drawing), so the touches and the drawing agree ----
-enum { OVM_OVERLAY, OVM_OPACITY, OVM_EDIT, OVM_RUMBLE, OVM_PAD, OVM_SCHEME, OVM_EXPORT, OVM_IMPORT, OVM_AUDIO, OVM_MODE, OVM_SCALE, OVM_DRIVER, OVM_TARGET, OVM_FPS, OVM_DIAGNOSTICS, OVM_RESUME, OVM_TAB, OVM_N };   // OVM_TAB: the tabs' row;
+enum { OVM_OVERLAY, OVM_OPACITY, OVM_EDIT, OVM_RUMBLE, OVM_PAD, OVM_SCHEME, OVM_EXPORT, OVM_IMPORT, OVM_AUDIO, OVM_MODE, OVM_SCALE, OVM_DRIVER, OVM_TARGET, OVM_FSR, OVM_FPS, OVM_DIAGNOSTICS, OVM_RESUME, OVM_TAB, OVM_N };   // OVM_TAB: the tabs' row;
             // OVM_EDIT: the layout editor; OVM_MODE: internal render resolution; OVM_EXPORT, OVM_IMPORT: the save manager (saves_android.c);
             // OVM_PAD: a controller's face buttons by their position or by their label (front_android.c pad_labels); OVM_SCHEME: Auto/Standard/Classic gamepad layout
 #define OVM_TABS 3
-#define OVM_PER_TAB 6
+#define OVM_PER_TAB 7
 static const int OVM_TAB_ITEMS[OVM_TABS][OVM_PER_TAB] = {
-    {OVM_OVERLAY, OVM_OPACITY, OVM_EDIT, OVM_RUMBLE, OVM_PAD, OVM_SCHEME},
-    {OVM_EXPORT, OVM_IMPORT, OVM_AUDIO, -1, -1, -1},
-    {OVM_MODE, OVM_SCALE, OVM_DRIVER, OVM_TARGET, OVM_FPS, OVM_DIAGNOSTICS}
+    {OVM_OVERLAY, OVM_OPACITY, OVM_EDIT, OVM_RUMBLE, OVM_PAD, OVM_SCHEME, -1},
+    {OVM_EXPORT, OVM_IMPORT, OVM_AUDIO, -1, -1, -1, -1},
+    {OVM_MODE, OVM_SCALE, OVM_DRIVER, OVM_TARGET, OVM_FSR, OVM_FPS, OVM_DIAGNOSTICS}
 };
 static const char *const OVM_TAB_NAMES[OVM_TABS] = {"Gamepad", "Game", "Graphics"};
 #define OVM_ROWS (OVM_PER_TAB + 2)   // the tabs, a tab's rows (as many for every tab: the panel keeps its size), Resume
@@ -185,9 +185,10 @@ static inline int ov_menu_item(int tab, int row) {
 #define OVT_ST 0x10000   // the mode bits of dm_menu_state, one each: OVT_ST the text entry, OVE_ST the layout editor, OVS_ST the save picker (tests/test_menu_bits.py)
 // Normal menu state also uses bit 19 for the high tab bit and bits 29..30 for target FPS.
 static inline int ov_menu_state_tab(int state) { return ((state >> 8) & 1) | ((state >> 18) & 2); }
-// Graphics-only state bits: scale 20..21, driver 22, resolution 23..25, diagnostics 26, Turnip allowed 27.
+// Graphics-only state bits: scale 20..21, driver 22, resolution 23..25, diagnostics 26, Turnip allowed 27, FSR 28.
 #define OVM_RESOLUTION_SHIFT 23
 #define OVM_DIAGNOSTICS_BIT 26
+#define OVM_FSR_BIT 28
 static inline int ov_menu_state_fps(int state) { return (state >> 29) & 3; }
 static const char *const OVM_TARGET_VALUES[] = {"Default", "30 FPS", "60 FPS", "120 FPS"};
 int dm_menu_state(void);
