@@ -56,6 +56,16 @@ def find_sdk_tools(sdk_root: Path) -> tuple[str, Path, Path]:
     return javac, max(platforms, key=ver), max(d8s, key=ver)
 
 
+def find_ndk_cxx_tools(ndk_root: Path) -> tuple[Path, Path]:
+    for host_tag in ("linux-aarch64", "linux-x86_64"):
+        prebuilt = ndk_root / "toolchains/llvm/prebuilt" / host_tag
+        cxx = prebuilt / "sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"
+        strip = prebuilt / ("bin/llvm-strip.exe" if os.name == "nt" else "bin/llvm-strip")
+        if cxx.is_file() and strip.is_file():
+            return cxx, strip
+    raise FileNotFoundError(f"libc++_shared.so or llvm-strip not found under NDK {ndk_root}")
+
+
 def compile_dex(sdk_root: Path, work_dir: Path) -> Path:
     javac, android_jar, d8 = find_sdk_tools(sdk_root)
     classes_dir = work_dir / "classes"
@@ -104,7 +114,9 @@ def main() -> int:
     ap.add_argument("--icons-dir", type=Path, default=ROOT / ".work/sxsg-input/01005EA01C0FC000_build/android")
     ap.add_argument("--key", type=Path, default=Path("/data/data/com.termux/files/home/.config/nx2android/signing-key.json"))
     ap.add_argument("--sdk-root", type=Path, default=Path(os.environ.get("ANDROID_HOME") or "/data/data/com.termux/files/home/Android/Sdk"))
-    ap.add_argument("--version-code", type=int, default=4)
+    ap.add_argument("--ndk", type=Path, default=Path(os.environ.get("ANDROID_NDK_HOME") or "/data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865"))
+    ap.add_argument("--cxx-shared", type=Path, help="Optional explicit path to libc++_shared.so (otherwise stripped from --ndk)")
+    ap.add_argument("--version-code", type=int, default=5)
     ap.add_argument("--version-name", default="1.00")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
@@ -130,7 +142,17 @@ def main() -> int:
     assets.append(("shaders/sonic.dmsv", args.sonic_shaders))
 
     with tempfile.TemporaryDirectory(prefix="sxsg-apk-") as tmp:
-        dex = compile_dex(args.sdk_root, Path(tmp))
+        tmp_path = Path(tmp)
+        dex = compile_dex(args.sdk_root, tmp_path)
+        if args.cxx_shared:
+            cxx_so = args.cxx_shared
+            if not cxx_so.is_file():
+                raise SystemExit(f"Missing --cxx-shared: {cxx_so}")
+        else:
+            src_cxx, llvm_strip = find_ndk_cxx_tools(args.ndk)
+            cxx_so = tmp_path / "libc++_shared.so"
+            shutil.copyfile(src_cxx, cxx_so)
+            subprocess.run([str(llvm_strip), "--strip-unneeded", str(cxx_so)], check=True)
         cmd = [
             sys.executable,
             str(MKAPK),
@@ -158,7 +180,7 @@ def main() -> int:
                 cmd += ["--icon-fg", str(icon_fg), "--icon-bg", str(icon_bg)]
         for aname, apath in assets:
             cmd += ["--asset", f"{aname}={apath}"]
-        for so in extra_sos:
+        for so in extra_sos + [cxx_so]:
             cmd += ["--extra-so", str(so)]
 
         args.out.parent.mkdir(parents=True, exist_ok=True)

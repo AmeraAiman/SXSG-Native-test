@@ -49,6 +49,8 @@ __attribute__((visibility("default"))) void *hook_android_dlopen_ext(const char 
 
     if (extinfo->library_namespace == nullptr || !(extinfo->flags & ANDROID_DLEXT_USE_NAMESPACE)) {
         LOGI("hook_android_dlopen_ext: hook failed: namespace not supplied!");
+        fprintf(stderr, "[dm] [adrenotools] hook_android_dlopen_ext: namespace not supplied for %s\n", filename);
+        fflush(stderr);
         return fallback();
     }
 
@@ -58,6 +60,8 @@ __attribute__((visibility("default"))) void *hook_android_dlopen_ext(const char 
                                            nullptr, extinfo->library_namespace)};
     if (!driverNs) {
         LOGI("hook_android_dlopen_ext: hook failed: namespace not supplied!");
+        fprintf(stderr, "[dm] [adrenotools] hook_android_dlopen_ext: android_create_namespace failed for %s\n", filename);
+        fflush(stderr);
         return fallback();
     }
 
@@ -128,7 +132,11 @@ __attribute__((visibility("default"))) void *hook_android_dlopen_ext(const char 
         LOGI("hook_android_dlopen_ext: loading custom driver: %s%s", hook_params->customDriverDir.c_str(), hook_params->customDriverName.c_str());
         void *handle{android_dlopen_ext(hook_params->customDriverName.c_str(), flags, &newExtinfo)};
         if (!handle) {
-            LOGI("hook_android_dlopen_ext: hook failed: failed to load custom driver: %s!", dlerror());
+            const char *err = dlerror();
+            LOGI("hook_android_dlopen_ext: hook failed: failed to load custom driver: %s!", err ? err : "(null)");
+            fprintf(stderr, "[dm] [adrenotools] failed to load custom driver %s%s: %s\n",
+                    hook_params->customDriverDir.c_str(), hook_params->customDriverName.c_str(), err ? err : "(null)");
+            fflush(stderr);
             return fallback();
         }
 
