@@ -243,6 +243,8 @@ DM_VK_ASYNC_PIPE	bool	1	profile	live	gfx_vk_exec.c	0 = new pipelines are built o
 DM_VK_BC_DRAW	int	0	profile	start	gfx_vk_tex.c	BC texture stand-in mode for drivers without BC: 0 = off
 DM_VK_BIND_DUMP	str		debug	start	gfx_vk_exec.c	writes the storage of the texture that binding of that pixel shader really resolved to (at most 8 files) to `$DM_ROOT/bind_<fs>_b<binding>_<w>x<h>_f<format>_s<serial>.bin` (the current folder when `DM_ROOT` is unset); slots alone are polluted by stale entries of earlier draws
 DM_VK_CAPTURE	str		debug,ios	?	hle_vk.m	
+DM_VK_CAS	bool	1	profile	live	gfx_vk_present.c	AMD FidelityFX CAS 1.0 single-pass upscaling and sharpening merged with overlay on present (0 = legacy blit)
+DM_VK_CAS_SHARP	float	0.35	profile	live	gfx_vk_present.c	CAS sharpening strength when upscaling (0.0..1.0, default 0.35)
 DM_VK_CB_DRAWS	int	128	profile	live	gfx_vk_exec.c	split the frame into command buffers every N draws (128), only before passes with a new depth image; `0` = never
 DM_VK_COMPUTE_WARM_MAX	int		debug	?	gfx_vk_exec.c	
 DM_VK_CPU_READY	bool		debug	?	gfx_vk_exec.c	
@@ -250,6 +252,7 @@ DM_VK_CRUMBS	bool		debug	start	gfx_vk_exec.c	for a device lost (GPU hang): each 
 DM_VK_DBG_DRAW	int		debug	start	gfx_vk_exec.c	bisection aids: skip command kinds; 1 no draw calls, 2 no vertex buffers, 4 no descriptor sets
 DM_VK_DRIVER	str		porter	start	gfx_vk_core.c	the Vulkan driver library in the APK (porter --vulkan-driver, e.g. Turnip)
 DM_VK_DYN_UBO	bool		debug	start	gfx_vk_shader.c	no dynamic uniform-buffer offsets (descriptor reuse drops)
+DM_VK_FAST_LOAD	bool	1	profile	live	gfx_vk_exec.c	upgrade colour attachment LOAD_OP_LOAD to DONT_CARE when first draw is an opaque full-screen triangle covering the pass
 DM_VK_FDZ	bool	1	profile	live	gfx_vk_exec.c	no fragment-depth variants: draws that test a depth buffer a fragment shader wrote through `gl_FragDepth` (in the last two presents) normally get a variant of their fragment shader that writes `gl_FragDepth = gl_FragCoord.z`, the same depth tested after the shader, out of Adreno's early culling, whi
 DM_VK_FLIPY	bool		debug	live	gfx_vk_exec.c	the old clip-space y convention (pictures flip)
 DM_VK_FRONT	int		debug	start	gfx_vk_exec.c	2`

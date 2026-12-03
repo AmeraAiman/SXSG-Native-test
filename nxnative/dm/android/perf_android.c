@@ -201,8 +201,13 @@ void dm_perf_replay_thread(void) {
     int perf_lo = perf && lo >= 3000 && hi > lo;
     const char *kind = prime ? "prime" : perf ? "perf" : "big";
     long shown_mhz = perf_lo ? lo : hi;
-    cpu_set_t set; CPU_ZERO(&set); char l[96]; size_t o = 0;
-    for (long c = 0; c < n; c++) if (prime ? mhz[c] == hi : perf_lo ? mhz[c] == lo : mhz[c] > lo) { CPU_SET(c, &set); o += snprintf(l + o, sizeof l - o, " %ld", c); }
+    cpu_set_t set; CPU_ZERO(&set); char l[96]; size_t o = 0; long npinned = 0;
+    for (long c = 0; c < n; c++) if (prime ? mhz[c] == hi : perf_lo ? mhz[c] == lo : mhz[c] > lo) { CPU_SET(c, &set); npinned++; o += snprintf(l + o, sizeof l - o, " %ld", c); }
+    if (!prime && n >= 6 && npinned > 0 && npinned <= 2) {
+        LOG("[perf] DM_PIN_REPLAY=%s: only %ld fast core(s) on %ld-core SoC; leaving replay thread unpinned", kind, npinned, n);
+        state = 1;
+        return;
+    }
     if (sched_setaffinity(0, sizeof set, &set)) {
         int err = errno; tries++;
         if (state == 0) { char on[64] = "?"; FILE *f = fopen("/sys/devices/system/cpu/online", "r"); if (f) { if (fgets(on, sizeof on, f)) on[strcspn(on, "\n")] = 0; fclose(f); }

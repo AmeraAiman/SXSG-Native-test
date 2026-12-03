@@ -655,6 +655,7 @@ static void vk_tex_view_drop_all(vkimg_t *im) {
     pthread_mutex_lock(&g_view_mu);
     vview *v = nvn_hm_get(&g_views, &im); g_tex_gen++;
     while (v) { vview *n = v->next; vk_defer_free_view(v->v); free(v); v = n; }
+    if (im->full) { vk_defer_free_view(im->full); im->full = VK_NULL_HANDLE; }
     nvn_hm_del(&g_views, &im);
     pthread_mutex_unlock(&g_view_mu);
 }

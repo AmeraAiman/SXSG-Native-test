@@ -810,6 +810,17 @@ static int zc_uncached(void) {
 // 2023's gralloc aborts the process (no error returned) allocating a hardware buffer for Unicorn Overlord's 860 MB pool, while its pools up to 250 MB are fine
 static int zc_over(uint64_t size) { static uint64_t m = 1; if (m == 1) { const char *e = getenv("DM_VK_ZEROCOPY_MAX_MB"); m = e && atoi(e) > 0 ? (uint64_t)atoi(e) << 20 : 0; } return m && size > m; }
 static int zc_off(void) { static int v = -1; if (v < 0) v = getenv("DM_VK_NO_ZEROCOPY") != NULL; return v; }   // DM_VK_NO_ZEROCOPY (set at all): every pool copied
+static int zc_low_ram(void) {
+    static int v = -1;
+    if (v < 0) {
+        long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
+        uint64_t total = pages > 0 && ps > 0 ? (uint64_t)pages * (uint64_t)ps : 0;
+        v = total > 0 && total <= (8ull << 30);
+        if (v) VKLOG("system RAM %llu MiB (<= 8 GiB): multi-chunk pools stay lazy until first GPU use",
+                     (unsigned long long)(total >> 20));
+    }
+    return v;
+}
 void mtl_pool_add(const void *mem, uint64_t size) {
     vk_init();
     if (!size) return;
@@ -817,9 +828,11 @@ void mtl_pool_add(const void *mem, uint64_t size) {
     uint64_t c = whole ? size : ZC_CHUNK; int m = zc_lazy_mode();
     static uint64_t pg; if (!pg) pg = (uint64_t)getpagesize();   // (a 16 KB-page kernel: a pool only 4 KB-aligned is not swapped in place, it is copied as before)
     // (zero copy off: no lazy pools, and no uncached-read check either)
-    int lazy = !whole && !zc_off() && !((a | size) & (pg - 1)) && m && (m >= 2 || (size > c ? m == 1 : zc_uncached())) && nvn_dirty_tracked(mem, size);
+    int lazy = !whole && !zc_off() && !((a | size) & (pg - 1)) && m &&
+               (m >= 2 || (size > c ? (m == 1 || zc_uncached() || zc_low_ram()) : zc_uncached())) &&
+               nvn_dirty_tracked(mem, size);
     for (uint64_t o = 0; o < size; o += c) pool_add_one((const uint8_t *)mem + o, size - o < c ? size - o : c, a, a + size, lazy);
-    if (size > c) VKLOG("memory pool %p +%#llx: %llu chunks of at most %#llx", mem, (unsigned long long)size, (unsigned long long)((size + c - 1) / c), c);
+    if (size > c) VKLOG("memory pool %p +%#llx: %llu chunks of at most %#llx%s", mem, (unsigned long long)size, (unsigned long long)((size + c - 1) / c), c, lazy ? " (lazy)" : "");
 }
 // The pool line: pools made and dropped with their time on the calling threads and the reuse counts, at most once a second and only for a second in which
 // pools took 20 ms or more (loads): "memory pools in the last 1.0 s: 212 made (148.0 MB, 640.0 ms; 150 from kept buffers), 180 dropped (...)"; with lazy pools

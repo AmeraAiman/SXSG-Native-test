@@ -1751,6 +1751,22 @@ static int romfs_readable(ANativeActivity *act, int sdk) {   // 0: the game cann
     LOG("RomFS: %s, outside the app's files folder (%s granted)", r, what);
     return 1;
 }
+static long sxsg_cpu_max_mhz(void) {
+    long hi = 0;
+    long n = sysconf(_SC_NPROCESSORS_CONF);
+    if (n > 32) n = 32;
+    for (long c = 0; c < n; c++) {
+        char p[96];
+        snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", c);
+        FILE *f = fopen(p, "r");
+        if (f) {
+            long khz = 0;
+            if (fscanf(f, "%ld", &khz) == 1 && khz / 1000 > hi) hi = khz / 1000;
+            fclose(f);
+        }
+    }
+    return hi;
+}
 __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActivity *act, void *saved, size_t saved_size) {
     (void)saved; (void)saved_size;
     g_act = act;
@@ -1813,15 +1829,17 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
       if (intent) (*env)->DeleteLocalRef(env, intent);
       if (ac) (*env)->DeleteLocalRef(env, ac);
       if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull) {
+          long max_mhz = sxsg_cpu_max_mhz();
+          int low_clock = max_mhz > 0 && max_mhz < 2600;
           if (g_program_index == 1) {
               // Sonic Generations: 15-worker-thread engine + 2-texture NVN swapchain.
-              // Short spin handoff (16 us, parked-gated wake in hle_thread.c) avoids futex stalls
-              // across Hedgehog Engine job barriers while keeping acquire synchronized with replay
-              // (default DM_NVN_ACQ_REPLAYED=1) to prevent input queue stuffing at 120 FPS.
-              setenv("DM_SVC_SPIN_US", "16", 0);
+              // Short spin handoff (16 us on >=2600 MHz SoCs, 4 us on slower SoCs) avoids futex stalls
+              // across Hedgehog Engine job barriers while limiting contention/heat on mid-range SoCs.
+              setenv("DM_SVC_SPIN_US", low_clock ? "4" : "16", 0);
           } else {
-              setenv("DM_SVC_SPIN_US", "8", 0);
+              setenv("DM_SVC_SPIN_US", low_clock ? "0" : "8", 0);
           }
+          LOG("SXSG CPU max %ld MHz (%s): DM_SVC_SPIN_US=%s", max_mhz, low_clock ? "mid/low" : "flagship", getenv("DM_SVC_SPIN_US") ? getenv("DM_SVC_SPIN_US") : "0");
       }
       // A standalone Program 1 APK and a companion bundled under program1/ both use the same host.
       char id[32]; snprintf(id, sizeof id, "%016llx", (unsigned long long)((DM_GAME_PROGRAM_ID & ~0xfffull) | (unsigned)g_program_index)); setenv("DM_PROGRAM_ID", id, 1);

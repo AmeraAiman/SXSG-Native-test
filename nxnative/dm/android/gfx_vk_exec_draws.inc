@@ -157,6 +157,39 @@ static void texbind(const pkey *k) {
         }
     }
 }
+static void try_fast_load(int prim, int indexed, int var) {
+    if (!g_fast_load || S.pass_open != 2 || !P_can_fast_load || g_bis_on || (dbg_draw() & 1)) return;
+    if (indexed || prim != 4 || g_draw_count != 3 || g_draw_first != 0) return;
+    if (S.rast_discard || var == 8 || S.sh[2] || !S.sh[0] || !S.sh[1]) return;
+    if (!S.sh[0]->vs_fsq || S.sh[1]->fs_discard || S.sh[1]->depth_repl) return;
+    if (S.poly.mode != 2 || S.poly.cull || S.ms.a2c || S.samples != 1 || P_ri.layerCount != 1 || S.ncol <= 0) return;
+    if ((S.daspect & VK_IMAGE_ASPECT_DEPTH_BIT) && S.ds.dt) return;
+    if ((S.daspect & VK_IMAGE_ASPECT_STENCIL_BIT) && S.ds.st) return;
+    uint32_t sw = 0; memcpy(&sw, S.vp_sw[0], 4);
+    if (sw && sw != 0x100) return;
+    float vx = S.vp[0][0], vy = S.vp[0][1], vw = S.vp[0][2], vh = S.vp[0][3];
+    if (vw == 0 && vh == 0) { vw = (float)S.pass_w; vh = (float)S.pass_h; }
+    if (vx > 0.f || vy > 0.f || vx + vw < (float)S.pass_w || vy + vh < (float)S.pass_h) return;
+    VkRect2D sc = scissor_rect();
+    if (sc.offset.x > 0 || sc.offset.y > 0 || sc.extent.width < S.pass_w || sc.extent.height < S.pass_h) return;
+    int cand = 0;
+    for (int i = 0; i < S.ncol; i++) {
+        if (!P_ca[i].imageView || P_ca[i].loadOp != VK_ATTACHMENT_LOAD_OP_LOAD) continue;
+        if ((S.color.blend_en >> i) & 1) return;
+        if (((S.chmask.mask >> (4 * i)) & 0xfu) != 0xfu) return;
+        if (!(S.sh[1]->out_locs & (1u << i))) return;
+        cand++;
+    }
+    if (!cand) return;
+    uint64_t up = 0;
+    for (int i = 0; i < S.ncol; i++) {
+        if (P_ca[i].imageView && P_ca[i].loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) {
+            P_ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            up++;
+        }
+    }
+    if (up) g_vkst.folded += up;
+}
 static int prepare_draw(int prim, int indexed) {
     // DM_VK_CB_DRAWS (read every submission, default 128, 0 = never): the replay is cut every that many draws and what is recorded goes to the GPU at once
     // (vk_cmd_split), so the GPU works on the frame while the rest is replayed instead of after all of it: NEO's Scramble Crossing 36.7 → 15.7 ms a frame
@@ -204,7 +237,9 @@ static int prepare_draw(int prim, int indexed) {
     else if (g_psplit > 0 && S.pass_open == 1 && g_pass_draws == (uint64_t)g_psplit && S.daspect && !g_psplit_depth) { static int n; if (n++ < 3) VKLOG("pass split: pass %d (%ux%u) has depth (format %d): not split", g_sub_pass - 1, S.pass_w, S.pass_h, S.dfmt); }
     { uint64_t fs = S.sh[1] ? S.sh[1]->key : 0; if (g_x_cutfs && S.pass_open == 1 && (fs == g_x_cutfs || g_prev_fs == g_x_cutfs)) vk_end_pass(); g_prev_fs = fs; }
     if (g_order_pending) { g_order_pending = 0; g_order_check = S.pass_open == 1; }   // an order-only barrier kept the pass open: decided below, once the draw's images are known
-    if (!begin_pass() || !pass_commit()) { g_vkst.skip_rt++; return 0; }
+    if (!begin_pass()) { g_vkst.skip_rt++; return 0; }
+    try_fast_load(prim, indexed, var);
+    if (!pass_commit()) { g_vkst.skip_rt++; return 0; }
     if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) g_tracing = 1;
     uint64_t t0 = tick();
     VkCommandBuffer cb = vk_cmd();
@@ -334,7 +369,9 @@ static int prepare_draw(int prim, int indexed) {
             g_order_check = 0; vkshader_t *fs = k.raster_discard ? NULL : S.sh[1];
             if (g_pass_wmem || shader_wmem(S.sh[0]) || shader_wmem(fs) || shader_wmem(S.sh[2]) || order_feedback(3)) {
                 g_order_ended++; vk_end_pass(); vk_img_barrier_all(vk_cmd());
-                if (!begin_pass() || !pass_commit()) { g_vkst.skip_rt++; return 0; }
+                if (!begin_pass()) { g_vkst.skip_rt++; return 0; }
+                try_fast_load(prim, indexed, var);
+                if (!pass_commit()) { g_vkst.skip_rt++; return 0; }
                 cb = vk_cmd();
             } else g_order_kept++;
         }
@@ -354,7 +391,9 @@ static int prepare_draw(int prim, int indexed) {
             g_order_check = 0; vkshader_t *fs = k.raster_discard ? NULL : S.sh[1];
             if (g_pass_wmem || shader_wmem(S.sh[0]) || shader_wmem(fs) || shader_wmem(S.sh[2]) || order_feedback(3)) {
                 g_order_ended++; vk_end_pass(); vk_img_barrier_all(vk_cmd());
-                if (!begin_pass() || !pass_commit()) { g_vkst.skip_rt++; return 0; }
+                if (!begin_pass()) { g_vkst.skip_rt++; return 0; }
+                try_fast_load(prim, indexed, var);
+                if (!pass_commit()) { g_vkst.skip_rt++; return 0; }
                 cb = vk_cmd();
             } else g_order_kept++;
         }

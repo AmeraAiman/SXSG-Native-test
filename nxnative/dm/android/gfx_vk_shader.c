@@ -407,6 +407,101 @@ static uint32_t *spv_shadow_fast_ao(uint32_t *w, uint32_t *nw_io, uint64_t key) 
     return w;
 }
 
+static int spv_is_fsq_vs(const uint32_t *w, uint32_t nw, uint32_t in_locs, uint32_t vattr_mask) {
+    if (!w || nw < 20 || nw > 4096 || in_locs || vattr_mask) return 0;
+    uint32_t bound = w[3];
+    if (!bound || bound > 65536) return 0;
+    uint32_t fn = 0;
+    int has_vi = 0, has_inst = 0, has_neg1 = 0;
+    for (uint32_t i = 5; i < nw;) {
+        uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (!n || i + n > nw) return 0;
+        if (op == 54) { fn = i; break; }
+        if (op == 71 && n >= 4 && w[i + 2] == 11) {
+            if (w[i + 3] == 42 || w[i + 3] == 5) has_vi = 1;
+            if (w[i + 3] == 43) has_inst = 1;
+        }
+        if (op == 43 && n == 4 && w[i + 3] == 0xbf800000u) has_neg1 = 1;
+        i += n;
+    }
+    if (!fn || !has_vi || has_inst || !has_neg1) return 0;
+    uint8_t *tag = calloc(bound, 1);
+    uint8_t *pos_comp = calloc(bound, 1);
+    int32_t *ci = malloc((size_t)bound * sizeof(int32_t));
+    if (!tag || !pos_comp || !ci) { free(tag); free(pos_comp); free(ci); return 0; }
+    for (uint32_t i = 0; i < bound; i++) ci[i] = -1;
+    // tag bits: 1=mem/input taint ptr, 2=tainted value, 4=vi var, 8=pos struct/var, 16=ptr to pos struct
+    for (uint32_t i = 5; i < fn;) {
+        uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (op == 43 && n == 4 && w[i + 2] < bound && w[i + 3] <= 3u) ci[w[i + 2]] = (int32_t)w[i + 3];
+        else if (op == 71 && n >= 4 && w[i + 1] < bound && w[i + 2] == 11) {
+            if (w[i + 3] == 42 || w[i + 3] == 5) tag[w[i + 1]] |= 4;
+            if (w[i + 3] == 0) tag[w[i + 1]] |= 8;
+        } else if (op == 72 && n >= 5 && w[i + 1] < bound && w[i + 3] == 11 && w[i + 4] == 0 && w[i + 2] <= 3u) {
+            tag[w[i + 1]] |= 8;
+            pos_comp[w[i + 1]] = (uint8_t)(w[i + 2] + 1);   // member index + 1
+        } else if (op == 32 && n >= 4 && w[i + 1] < bound && w[i + 3] < bound) {
+            uint32_t sc = w[i + 2];
+            if (sc == 2 || sc == 12 || sc == 11 || sc == 5349) tag[w[i + 1]] |= 1;
+            if (sc == 3 && (tag[w[i + 3]] & 8)) { tag[w[i + 1]] |= 16; pos_comp[w[i + 1]] = pos_comp[w[i + 3]]; }
+        } else if (op == 59 && n >= 4 && w[i + 1] < bound && w[i + 2] < bound) {
+            uint32_t sc = w[i + 3];
+            if (sc == 2 || sc == 12 || sc == 11 || sc == 5349 || (tag[w[i + 1]] & 1)) tag[w[i + 2]] |= 1;
+            else if (sc == 1 && !(tag[w[i + 2]] & 4)) tag[w[i + 2]] |= 1;
+            if (sc == 3 && ((tag[w[i + 1]] & 16) || (tag[w[i + 2]] & 8))) {
+                tag[w[i + 2]] |= 8;
+                if (tag[w[i + 1]] & 16) pos_comp[w[i + 2]] = pos_comp[w[i + 1]];
+            }
+        }
+        i += n;
+    }
+    int pos_bad = 0, wrote_xy = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (uint32_t i = fn; i < nw;) {
+            uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+            if (!n || i + n > nw) break;
+            if ((op == 65 || op == 66) && n >= 4 && w[i + 2] < bound && w[i + 3] < bound) {
+                uint32_t res = w[i + 2], base = w[i + 3];
+                if (tag[base] & 1) tag[res] |= 1;
+                if ((tag[base] & 8) && pos_comp[base]) {
+                    uint8_t mem = pos_comp[base] - 1;
+                    if (n >= 5 && w[i + 4] < bound && ci[w[i + 4]] == mem) {
+                        if (n == 5) { tag[res] |= 32; pos_comp[res] = 10; }
+                        else if (n == 6 && w[i + 5] < bound) {
+                            tag[res] |= 32;
+                            pos_comp[res] = ci[w[i + 5]] >= 0 && ci[w[i + 5]] <= 3 ? (uint8_t)(ci[w[i + 5]] + 1) : 5;
+                        }
+                    }
+                }
+            } else if (op == 61 && n >= 4 && w[i + 2] < bound && w[i + 3] < bound) {
+                if (tag[w[i + 3]] & 3) tag[w[i + 2]] |= 2;
+            } else if (op == 62 && n >= 3 && w[i + 1] < bound && w[i + 2] < bound) {
+                uint32_t dst = w[i + 1], val = w[i + 2];
+                if (tag[val] & 2) {
+                    tag[dst] |= 2;
+                    if (tag[dst] & 32) {
+                        uint8_t c = pos_comp[dst];
+                        if (c == 10 || c == 1 || c == 2 || c == 4 || c == 5) pos_bad = 1;
+                    } else if (tag[dst] & 8) pos_bad = 1;
+                }
+                if (tag[dst] & 32) {
+                    uint8_t c = pos_comp[dst];
+                    if (c == 1) wrote_xy |= 1;
+                    else if (c == 2) wrote_xy |= 2;
+                    else if (c == 10) wrote_xy |= 3;
+                }
+            } else if (n >= 3 && w[i + 2] < bound && op != 54 && op != 55 && op != 59 && op != 248 && op != 71 && op != 72) {
+                for (uint32_t j = 3; j < n; j++) {
+                    if (op == 245 && ((j - 3) & 1)) continue;   // OpPhi block label
+                    if (w[i + j] < bound && (tag[w[i + j]] & 2)) { tag[w[i + 2]] |= 2; break; }
+                }
+            }
+            i += n;
+        }
+    }
+    free(tag); free(pos_comp); free(ci);
+    return !pos_bad && wrote_xy == 3;
+}
 static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     bundle_auto();
     struct { uint64_t key; uint64_t stage; } hk = {key, (uint64_t)stage};
@@ -432,15 +527,17 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     s->nbind = (int)hdr[0]; s->c1_len = hdr[1]; memcpy(s->local, hdr + 2, 12);
     s->b = (const dmsv_bind *)(r + 20); s->c1 = r + 20 + (size_t)20 * s->nbind;
     // SPIR-V with the stage's set
-    int f64_used = 0; uint32_t xb = 4;
+    int f64_used = 0, fs_discard = 0; uint32_t xb = 4;
     for (uint32_t i = 5; i < nw;) { uint32_t n = w[i] >> 16, op = w[i] & 0xffff; if (!n) break; if (op == 71 && n >= 4 && w[i + 2] == 34) w[i + 3] = (uint32_t)s->set;   // OpDecorate DescriptorSet
         if (op == 22 && n == 3 && w[i + 2] == 64) f64_used = 1;   // OpTypeFloat 64
         if (op == 16 && n >= 3 && w[i + 2] == 11) s->xfb = 1;     // OpExecutionMode Xfb: a vertex shader that captures transform feedback (shader_vk.py xfb_layout)
         if (op == 16 && n >= 3 && (w[i + 2] == 12 || w[i + 2] == 14 || w[i + 2] == 15)) s->depth_repl = 1;   // OpExecutionMode DepthReplacing / DepthGreater / DepthLess
+        if (stage == 1 && (op == 252 || op == 4416 || op == 5380)) fs_discard = 1;   // OpKill / OpTerminateInvocation / OpDemoteToHelperInvocation
         // each buffer's stride: the translator decorates an output XfbBuffer b, then XfbStride s (OpDecorate, or OpMemberDecorate for gl_Position's block)
         { uint32_t d = op == 71 && n >= 4 ? w[i + 2] : op == 72 && n >= 5 ? w[i + 3] : 0, v = op == 71 ? w[i + 3] : op == 72 && n >= 5 ? w[i + 4] : 0;
           if (d == 36) xb = v; else if (d == 37 && xb < 4) s->xfb_stride[xb] = v; }
         i += n; }
+    s->fs_discard = (uint8_t)fs_discard;
     // without VK_EXT_transform_feedback the capture declarations would make the module invalid: they are dropped (the capture's draws then write nothing, as before)
     if (s->xfb && !V.has_xfb) { uint32_t o = 5;
         for (uint32_t i = 5; i < nw;) { uint32_t n = w[i] >> 16, op = w[i] & 0xffff; if (!n || i + n > nw) { while (i < nw) w[o++] = w[i++]; break; }
@@ -486,6 +583,7 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     if (stage == 5) spv_shadow_fast_ssss(w, nw, key);
     if (stage == 1) w = spv_shadow_fast_ao(w, &nw, key);
     spv_io_locs(w, nw, &s->in_locs, &s->out_locs);
+    if (stage == 0) s->vs_fsq = (uint8_t)spv_is_fsq_vs(w, nw, s->in_locs, s->local[0]);
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, (size_t)nw * 4, w};
     VkResult vr = vkCreateShaderModule(V.dev, &ci, NULL, &s->mod); s->spv = w; s->nspv = nw;
     if (vr) { VKLOG("[RED] shader %016llx: vkCreateShaderModule %d", (unsigned long long)key, vr); free(w); free(s); nvn_hm_put(&g_shaders, &hk, (void *)1); pthread_mutex_unlock(&g_sh_mu); return NULL; }
