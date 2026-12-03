@@ -485,6 +485,8 @@ enum { PKG_IDLE = 1800, PKG_KEEP = 60, PKG_RUNS = 8000 };   // about 60 s and 2 
 uint64_t g_tex_frame;
 typedef struct { uint64_t used; vkimg_t *im; } pkg_age;
 static int pkg_age_cmp(const void *a, const void *b) { uint64_t x = ((const pkg_age *)a)->used, y = ((const pkg_age *)b)->used; return x < y ? -1 : x > y; }
+typedef struct { uint64_t used; akey k; } evict_ent;
+static int evict_ent_cmp(const void *a, const void *b) { uint64_t x = ((const evict_ent *)a)->used, y = ((const evict_ent *)b)->used; return x < y ? -1 : x > y; }
 void vk_tex_sweep(void) {
     if (++g_tex_frame % 300) return;
     uint64_t idle = 0, lru = 0, before = nvn_dirty_released();
@@ -511,10 +513,38 @@ void vk_tex_sweep(void) {
             runs = nvn_dirty_runs();
         }
     }
+    uint64_t cold_ev = 0, cold_bytes = 0;
+    if (g_img_bytes > (512ull << 20)) {
+        evict_ent *ev = NULL; size_t nev = 0, ecap = 0;
+        for (uint32_t i = 0; i < g_by_key.cap; i++) {
+            vkimg_t *im = g_by_key.vals[i];
+            if (!im || !im->packaged || im->gpu_w || im->wseq || im->novl || g_tex_frame <= im->used || g_tex_frame - im->used < PKG_IDLE) continue;
+            if (nev == ecap) { ecap = ecap ? ecap * 2 : 512; evict_ent *nw = realloc(ev, ecap * sizeof *ev); if (!nw) break; ev = nw; }
+            ev[nev].used = im->used;
+            memcpy(&ev[nev].k, g_by_key.keys + (size_t)i * g_by_key.klen, sizeof(akey));
+            nev++;
+        }
+        if (nev) {
+            qsort(ev, nev, sizeof *ev, evict_ent_cmp);
+            for (size_t i = 0; i < nev && g_img_bytes > (448ull << 20) && cold_ev < 256; i++) {
+                vkimg_t *o = nvn_hm_get(&g_by_key, &ev[i].k);
+                if (!o || !o->packaged || o->gpu_w || o->wseq || o->novl) continue;
+                uint64_t sz = o->size > 0 ? (uint64_t)o->size : 0;
+                nvn_hm_del(&g_by_key, &ev[i].k);
+                img_drop(o);
+                g_img_evicted++;
+                cold_ev++;
+                cold_bytes += sz;
+            }
+        }
+        free(ev);
+    }
+    uint64_t live_n = g_img_n, live_bytes = g_img_bytes, live_evicted = g_img_evicted;
     pthread_mutex_unlock(&g_img_mu);
     free(v);
     static uint64_t total; total += idle + lru;
-    if (g_tex_frame % 3000 == 0) VKLOG("images: %llu live, %.0f MB of textures, %llu evicted so far (a newer texture over their memory)", (unsigned long long)g_img_n, g_img_bytes / 1048576.0, (unsigned long long)g_img_evicted);
+    if (cold_ev) VKLOG("images: evicted %llu cold packaged textures (%.1f MB freed; %llu live, %.0f MB left)", (unsigned long long)cold_ev, cold_bytes / 1048576.0, (unsigned long long)live_n, live_bytes / 1048576.0);
+    if (g_tex_frame % 3000 == 0) VKLOG("images: %llu live, %.0f MB of textures, %llu evicted so far (a newer texture over their memory)", (unsigned long long)live_n, live_bytes / 1048576.0, (unsigned long long)live_evicted);
     if ((idle || lru) && (g_tex_frame % 3000 == 0 || lru)) VKLOG("packaged textures: %llu not drawn for %d presents and %llu least recently drawn released their write protection (%llu pages; %llu so far); %d protected runs",
                     (unsigned long long)idle, PKG_IDLE, (unsigned long long)lru, (unsigned long long)(nvn_dirty_released() - before), (unsigned long long)total, runs);
 }
@@ -596,15 +626,16 @@ static int cpu_content_tex(const tex_t *t, const vkfmt_t *f) {
     // COMPRESSIBLE leaves out what the GPU may render into, which a block-compressed format never is: there the flag says nothing about who wrote the storage. With the
     // profile's tex_cpu_uncached it does not leave such a texture out: Cardfight!! Vanguard Dear Days 2 sets the flag on every texture and copies its BC7 font arrays
     // (1024x1024, 4 to 18 layers) into CPU-uncached pools with no flush; left out, they were images of zeros and no text was drawn anywhere
+    static int tex2d = -1; if (tex2d < 0) { const char *e = getenv("DM_NVN_CPU_TEX2D_FIRST_USE"); tex2d = e && atoi(e) != 0; }
     int is_cube = (t->d.target == NVN_TEXTURE_TARGET_CUBEMAP || t->d.target == NVN_TEXTURE_TARGET_CUBEMAP_ARRAY);
-    if (t->d.flags & ((DM_GAME_TEX_CPU_UNCACHED && (f->compressed || is_cube) ? 0 : NVN_TEXTURE_FLAGS_COMPRESSIBLE) | NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE)) return 0;
+    int allow_comp = DM_GAME_TEX_CPU_UNCACHED && (f->compressed || is_cube || t->d.target == NVN_TEXTURE_TARGET_3D || tex2d);
+    if (t->d.flags & ((allow_comp ? 0 : NVN_TEXTURE_FLAGS_COMPRESSIBLE) | NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE)) return 0;
     // IMAGE (a render target or storage image) does not exclude a compressed texture: BC and ASTC are neither, so its bytes at first use are the CPU's.
     if (!f->compressed && (t->d.flags & NVN_TEXTURE_FLAGS_IMAGE)) return 0;
     // CPU-filled 2D tables need the same first upload as compressed/3D textures. NieR's
     // 256x16 RGBA8 LUT had 16,384 nonzero storage bytes but an all-black GPU image; its
     // final colour pass consequently erased an otherwise correct title image.
     // Off unless the profile sets DM_NVN_CPU_TEX2D_FIRST_USE=1: the alias walk and a wrong upload over render-target content stay out of other games.
-    static int tex2d = -1; if (tex2d < 0) { const char *e = getenv("DM_NVN_CPU_TEX2D_FIRST_USE"); tex2d = e && atoi(e) != 0; }
     if (!f->compressed && t->d.target != 2 && !is_cube && !tex2d) return 0;
     if (!f->compressed && t->d.target != 2 &&
         (f->depth || f->stencil || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS) ||

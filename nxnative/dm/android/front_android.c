@@ -1827,6 +1827,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         long max_mhz = sxsg_cpu_max_mhz();
         int low_clock = max_mhz > 0 && max_mhz < 2600;
         setenv("DM_VK_LRZ_TOUCH", "0", 0);
+        setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);
         setenv("DM_VK_SETSPLIT", "1", 0);
         setenv("DM_VK_CB_DRAWS", low_clock ? "128" : "0", 0);
         setenv("DM_VK_FDZ", "0", 0);

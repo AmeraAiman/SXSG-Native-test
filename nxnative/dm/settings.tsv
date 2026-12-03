@@ -252,7 +252,7 @@ DM_VK_CRUMBS	bool		debug	start	gfx_vk_exec.c	for a device lost (GPU hang): each 
 DM_VK_DBG_DRAW	int		debug	start	gfx_vk_exec.c	bisection aids: skip command kinds; 1 no draw calls, 2 no vertex buffers, 4 no descriptor sets
 DM_VK_DRIVER	str		porter	start	gfx_vk_core.c	the Vulkan driver library in the APK (porter --vulkan-driver, e.g. Turnip)
 DM_VK_DYN_UBO	bool		debug	start	gfx_vk_shader.c	no dynamic uniform-buffer offsets (descriptor reuse drops)
-DM_VK_FAST_LOAD	bool	0	profile	live	gfx_vk_exec.c	upgrade colour attachment LOAD_OP_LOAD to DONT_CARE when first draw is an opaque full-screen triangle covering the pass
+DM_VK_FAST_LOAD	bool	1	profile	live	gfx_vk_exec.c	upgrade colour attachment LOAD_OP_LOAD to DONT_CARE when first draw is an opaque full-screen triangle covering the pass
 DM_VK_FDZ	bool	1	profile	live	gfx_vk_exec.c	no fragment-depth variants: draws that test a depth buffer a fragment shader wrote through `gl_FragDepth` (in the last two presents) normally get a variant of their fragment shader that writes `gl_FragDepth = gl_FragCoord.z`, the same depth tested after the shader, out of Adreno's early culling, whi
 DM_VK_FLIPY	bool		debug	live	gfx_vk_exec.c	the old clip-space y convention (pictures flip)
 DM_VK_FP16	bool	0	profile	start	gfx_vk_shader.c	decorate safe fragment ALU instructions with RelaxedPrecision (FP16) on mobile GPUs (0 = full FP32)
@@ -273,7 +273,7 @@ DM_VK_MEM_DIAG	bool		debug	start	gfx_vk_core.c	enabled storage-image features (e
 DM_VK_MIP_MAX	int		debug	start	gfx_vk_tex.c	caps every sampler's `maxLod` at that level (0: always the base level; a sampler that already stops lower keeps its own, and `minLod` is lowered to it too): tells whether a flat material is the mip choice or the texture / UVs
 DM_VK_MT_REPLAY	bool	0	profile	start	gfx_vk_dq.c	two-stage replay: the vkCmd* calls (40 of them) are copied into a 32 MB ring and a "vk record" thread makes the real calls in order; the calls that end, submit or present a command buffer (and pool resets, waits) wait for the ring to empty first; a call with a pNext the copy does not know runs direc
 DM_VK_NAN_MINMAX	str		debug	?	gfx_vk_shader.c	
-DM_VK_NARROW_BAR	bool	0	profile	start	gfx_vk_core.c	use narrower attachment-to-shader barriers between graphics passes that do not write SSBO/storage memory (0 = ALL_GRAPHICS)
+DM_VK_NARROW_BAR	bool	1	profile	start	gfx_vk_core.c	use narrower attachment-to-shader barriers between graphics passes that do not write SSBO/storage memory (0 = ALL_GRAPHICS)
 DM_VK_NOCULL	str		debug	start	gfx_vk_exec.c	no face culling (test for winding bugs)
 DM_VK_NOPCACHE	str		debug	start	gfx_vk_pipeline_cache.inc	start with an empty Vulkan pipeline cache (the saved one is ignored; app-owned files cannot be deleted over adb)
 DM_VK_NOPREWARM	str		debug	start	gfx_vk_exec.c	no pipeline prewarm, and no compute pipelines made ahead at the first submission
