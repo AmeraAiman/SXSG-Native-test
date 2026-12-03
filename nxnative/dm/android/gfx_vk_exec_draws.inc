@@ -260,7 +260,7 @@ static int prepare_draw(int prim, int indexed) {
         have_sets = 1;
         uint64_t tdesc = tick() - t1d; g_vkst.ns_desc += tdesc; if (g_prof_on) g_prof_ns[5] += tdesc;
         if (fast_um[0] == g_pfast.um[0] && fast_um[1] == g_pfast.um[1] && fast_im[0] == g_pfast.im[0] && fast_im[1] == g_pfast.im[1]) {
-            if (g_order_keep) g_pass_wmem |= shader_wmem(S.sh[0]) | shader_wmem(f_rd ? NULL : S.sh[1]);
+            g_pass_wmem |= shader_wmem(S.sh[0]) | shader_wmem(f_rd ? NULL : S.sh[1]);
             p = g_pfast.pipe; layout = g_pfast.layout; nsets = g_pfast.nsets;
             memcpy(dsl, g_pfast.dsl, sizeof dsl);
             nbind = g_pfast.nbind; memcpy(binds, g_pfast.binds, nbind);

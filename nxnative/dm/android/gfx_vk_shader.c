@@ -502,6 +502,26 @@ static int spv_is_fsq_vs(const uint32_t *w, uint32_t nw, uint32_t in_locs, uint3
     free(tag); free(pos_comp); free(ci);
     return !pos_bad && wrote_xy == 3;
 }
+static int spv_fp16_safe_glsl(uint32_t eo) {
+    return eo == 4 || eo == 6 || eo == 37 || eo == 40 || eo == 43 || eo == 46 ||
+           eo == 48 || eo == 49 || eo == 50 || eo == 79 || eo == 80 || eo == 81;
+}
+static void spv_fp16_op_range(uint32_t op, uint32_t n, uint32_t *lo, uint32_t *hi, uint32_t *step) {
+    *step = 1u;
+    if (op == 12) { *lo = 5u; *hi = n; }
+    else if (op == 61) { *lo = 3u; *hi = n >= 4u ? 4u : 3u; }
+    else if (op == 65 || op == 66) { *lo = 3u; *hi = n; }
+    else if (op == 79) { *lo = 3u; *hi = n >= 5u ? 5u : n; }
+    else if (op == 80) { *lo = 3u; *hi = n; }
+    else if (op == 81) { *lo = 3u; *hi = n >= 4u ? 4u : 3u; }
+    else if (op == 82) { *lo = 3u; *hi = n >= 5u ? 5u : n; }
+    else if (op == 169) { *lo = 3u; *hi = n; }
+    else if (op == 245) { *lo = 3u; *hi = n; *step = 2u; }
+    else if (op == 127 || op == 129 || op == 131 || op == 133 || op == 136 || op == 139 || op == 140 ||
+             (op >= 142 && op <= 148) || op == 156 || op == 157 || (op >= 180 && op <= 191)) {
+        *lo = 3u; *hi = n;
+    } else { *lo = 0u; *hi = 0u; }
+}
 static uint32_t *spv_fp16_relax(uint32_t *w, uint32_t *nw_io) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("DM_VK_FP16"); on = !(e && !atoi(e)); }
@@ -511,69 +531,174 @@ static uint32_t *spv_fp16_relax(uint32_t *w, uint32_t *nw_io) {
     if (!bound || bound > (1u << 20)) return w;
     uint32_t fn = 0, insert_pos = 0, glsl_ext = 0, f32_ty = 0;
     uint8_t *tag = calloc(bound, 1);
-    if (!tag) return w;
-    // tag bits: 1=f32/f32vec type, 2=already RelaxedPrecision, 4=no_relax (FragCoord/coord/deriv/bitcast), 8=candidate
+    uint8_t *ptr_sc = calloc(bound, 1);
+    uint32_t *ptr_root = calloc(bound, sizeof(uint32_t));
+    if (!tag || !ptr_sc || !ptr_root) { free(tag); free(ptr_sc); free(ptr_root); return w; }
+    // tag bits: 1=f32/f32vec type, 2=already RelaxedPrecision, 4=forward taint, 8=backward taint, 16=candidate
     for (uint32_t i = 5; i < nw;) {
         uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
-        if (!n || i + n > nw) { free(tag); return w; }
-        if (!insert_pos && ((op >= 19 && op <= 39) || op == 54)) insert_pos = i;
+        if (!n || i + n > nw) { free(tag); free(ptr_sc); free(ptr_root); return w; }
+        if (!insert_pos && ((op >= 19 && op <= 51) || op == 59 || op == 54)) insert_pos = i;
         if (op == 54) { fn = i; break; }
         if (op == 11 && n >= 5 && !memcmp(&w[i + 2], "GLSL.std.450", 12)) glsl_ext = w[i + 1];
         else if (op == 22 && n == 3 && w[i + 2] == 32 && w[i + 1] < bound) { f32_ty = w[i + 1]; tag[f32_ty] |= 1; }
         else if (op == 23 && n == 4 && f32_ty && w[i + 2] == f32_ty && w[i + 1] < bound) tag[w[i + 1]] |= 1;
-        else if (op == 71 && n >= 3 && w[i + 1] < bound) {
+        else if (op == 32 && n >= 4 && w[i + 1] < bound) {
+            uint32_t sc = w[i + 2];
+            ptr_sc[w[i + 1]] = (uint8_t)(sc < 254u ? sc + 1u : 255u);
+        } else if (op == 59 && n >= 4 && w[i + 2] < bound) {
+            uint32_t sc = w[i + 3], vid = w[i + 2];
+            ptr_sc[vid] = (uint8_t)(sc < 254u ? sc + 1u : 255u);
+            ptr_root[vid] = vid;
+            if (sc == 1u) tag[vid] |= 4;   // all fragment stage Inputs stay FP32 forward
+        } else if (op == 71 && n >= 3 && w[i + 1] < bound) {
             if (w[i + 2] == 0) tag[w[i + 1]] |= 2;
             else if (w[i + 2] == 11 && n >= 4 && w[i + 3] == 15) tag[w[i + 1]] |= 4;   // BuiltIn FragCoord
         }
         i += n;
     }
-    if (!fn || !insert_pos || !f32_ty) { free(tag); return w; }
+    if (!fn || !insert_pos || !f32_ty) { free(tag); free(ptr_sc); free(ptr_root); return w; }
+    uint32_t *ioff = malloc((size_t)(nw - fn) * sizeof(uint32_t));
+    if (!ioff) { free(tag); free(ptr_sc); free(ptr_root); return w; }
+    uint32_t ni = 0;
     for (uint32_t i = fn; i < nw;) {
         uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
         if (!n || i + n > nw) break;
-        if ((op == 61 || op == 65 || op == 66) && n >= 4 && w[i + 2] < bound && w[i + 3] < bound) {
-            if (tag[w[i + 3]] & 4) tag[w[i + 2]] |= 4;
-        }
-        if (((op >= 87 && op <= 97) || op == 105) && n >= 5) {
-            for (uint32_t j = 4; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 4;
-        } else if ((op >= 207 && op <= 215) || op == 109 || op == 110 || op == 124) {
-            for (uint32_t j = 3; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 4;
-            if (n >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= 4;
-        } else if (n >= 4 && w[i + 1] < bound && w[i + 2] < bound && (tag[w[i + 1]] & 1)) {
-            int ok = (op == 127 || op == 129 || op == 131 || op == 133 || op == 136 || op == 142 || op == 148);
-            if (!ok && op == 12 && n >= 5 && glsl_ext && w[i + 3] == glsl_ext) {
-                uint32_t eo = w[i + 4];
-                ok = (eo == 4 || eo == 6 || eo == 26 || eo == 27 || eo == 28 || eo == 29 || eo == 30 ||
-                      eo == 31 || eo == 32 || eo == 37 || eo == 40 || eo == 43 || eo == 46 || eo == 48 ||
-                      eo == 49 || eo == 50 || eo == 66 || eo == 69 || eo == 71 || eo == 79 || eo == 80 || eo == 81);
-            }
-            if (ok) {
-                int tainted = 0;
-                for (uint32_t j = (op == 12 ? 5u : 3u); j < n; j++) {
-                    if (w[i + j] < bound && (tag[w[i + j]] & 4)) { tainted = 1; break; }
-                }
-                if (tainted) tag[w[i + 2]] |= 4; else tag[w[i + 2]] |= 8;
-            }
+        ioff[ni++] = i;
+        if (op == 59 && n >= 4 && w[i + 2] < bound) {
+            uint32_t sc = w[i + 3], vid = w[i + 2];
+            ptr_sc[vid] = (uint8_t)(sc < 254u ? sc + 1u : 255u);
+            ptr_root[vid] = vid;
+        } else if ((op == 65 || op == 66) && n >= 4 && w[i + 2] < bound && w[i + 3] < bound) {
+            uint32_t res = w[i + 2], base = w[i + 3];
+            ptr_sc[res] = ptr_sc[base];
+            ptr_root[res] = ptr_root[base] ? ptr_root[base] : base;
         }
         i += n;
     }
+    for (uint32_t k = 0; k < ni; k++) {
+        uint32_t i = ioff[k], n = w[i] >> 16, op = w[i] & 0xffff;
+        if (op == 87 || op == 88 || op == 91 || op == 92 || op == 95 || op == 98 || op == 105) {
+            if (n >= 5 && w[i + 4] < bound) tag[w[i + 4]] |= 8;
+            if (op != 105 && n > 6) for (uint32_t j = 6; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 8;
+            if ((op == 95 || op == 98) && n >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= 4;
+        } else if (op == 89 || op == 90 || op == 93 || op == 94 || op == 96 || op == 97) {
+            if (n >= 5 && w[i + 4] < bound) tag[w[i + 4]] |= 8;
+            if (n >= 6 && w[i + 5] < bound) tag[w[i + 5]] |= 8;
+            if (n > 7) for (uint32_t j = 7; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 8;
+        } else if (op == 99) {
+            if (n >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= 8;
+            if (n >= 4 && w[i + 3] < bound) tag[w[i + 3]] |= 8;
+            if (n > 5) for (uint32_t j = 5; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 8;
+        } else if ((op >= 207 && op <= 215) || (op >= 180 && op <= 191) || op == 156 || op == 157 ||
+                   op == 136 || op == 139 || op == 140 || (op >= 143 && op <= 146) || op == 148 ||
+                   (op >= 109 && op <= 112) || op == 124) {
+            for (uint32_t j = 3; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 8;
+            if (n >= 3 && w[i + 2] < bound) {
+                tag[w[i + 2]] |= 8;
+                if (op == 111 || op == 112 || op == 124) tag[w[i + 2]] |= 4;
+            }
+        } else if (op == 12 && n >= 5) {
+            if (!glsl_ext || w[i + 3] != glsl_ext || !spv_fp16_safe_glsl(w[i + 4])) {
+                for (uint32_t j = 5; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 8;
+                if (w[i + 2] < bound) tag[w[i + 2]] |= 8;
+            }
+        } else if (op == 57) {
+            for (uint32_t j = 4; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 8;
+            if (n >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= (4 | 8);
+        } else if (op == 62 && n >= 3) {
+            uint32_t dst = w[i + 1], val = w[i + 2];
+            uint8_t sc = dst < bound ? ptr_sc[dst] : 0;
+            if ((sc == 13u || sc == 255u) && val < bound) tag[val] |= 8;
+        } else if (op >= 227 && op <= 244) {
+            for (uint32_t j = 3; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 8;
+            if (n >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= (4 | 8);
+        }
+    }
+    for (int iter = 0; iter < 8; iter++) {
+        int changed = 0;
+        for (uint32_t k = 0; k < ni; k++) {
+            uint32_t i = ioff[k], n = w[i] >> 16, op = w[i] & 0xffff;
+            if (op == 62 && n >= 3) {
+                uint32_t dst = w[i + 1], val = w[i + 2];
+                if (val < bound && (tag[val] & 4) && dst < bound) {
+                    uint8_t sc = ptr_sc[dst];
+                    if (sc == 7u || sc == 8u) {
+                        if (!(tag[dst] & 4)) { tag[dst] |= 4; changed = 1; }
+                        uint32_t rt = ptr_root[dst];
+                        if (rt && rt < bound && !(tag[rt] & 4)) { tag[rt] |= 4; changed = 1; }
+                    }
+                }
+            } else if (op == 61 && n >= 4) {
+                uint32_t res = w[i + 2], ptr = w[i + 3];
+                uint32_t rt = ptr < bound ? ptr_root[ptr] : 0;
+                if (res < bound && !(tag[res] & 4) &&
+                    ((ptr < bound && (tag[ptr] & 4)) || (rt && rt < bound && (tag[rt] & 4)))) {
+                    tag[res] |= 4; changed = 1;
+                }
+            } else if (n >= 3 && w[i + 2] < bound && !(tag[w[i + 2]] & 4)) {
+                uint32_t lo = 0, hi = 0, step = 1;
+                spv_fp16_op_range(op, n, &lo, &hi, &step);
+                for (uint32_t j = lo; j < hi; j += step) {
+                    if (w[i + j] < bound && (tag[w[i + j]] & 4)) { tag[w[i + 2]] |= 4; changed = 1; break; }
+                }
+            }
+        }
+        for (uint32_t k = ni; k > 0; k--) {
+            uint32_t i = ioff[k - 1], n = w[i] >> 16, op = w[i] & 0xffff;
+            if (op == 62 && n >= 3) {
+                uint32_t dst = w[i + 1], val = w[i + 2];
+                uint32_t rt = dst < bound ? ptr_root[dst] : 0;
+                if (val < bound && !(tag[val] & 8) &&
+                    ((dst < bound && (tag[dst] & 8)) || (rt && rt < bound && (tag[rt] & 8)))) {
+                    tag[val] |= 8; changed = 1;
+                }
+            } else if (op == 61 && n >= 4) {
+                uint32_t res = w[i + 2], ptr = w[i + 3];
+                uint32_t rt = ptr < bound ? ptr_root[ptr] : 0;
+                if (res < bound && (tag[res] & 8)) {
+                    if (ptr < bound && !(tag[ptr] & 8)) { tag[ptr] |= 8; changed = 1; }
+                    if (rt && rt < bound && !(tag[rt] & 8)) { tag[rt] |= 8; changed = 1; }
+                }
+            } else if (n >= 3 && w[i + 2] < bound && (tag[w[i + 2]] & 8)) {
+                uint32_t lo = 0, hi = 0, step = 1;
+                spv_fp16_op_range(op, n, &lo, &hi, &step);
+                for (uint32_t j = lo; j < hi; j += step) {
+                    uint32_t oid = w[i + j];
+                    if (oid < bound && !(tag[oid] & 8)) { tag[oid] |= 8; changed = 1; }
+                }
+            }
+        }
+        if (!changed) break;
+    }
+    for (uint32_t k = 0; k < ni; k++) {
+        uint32_t i = ioff[k], n = w[i] >> 16, op = w[i] & 0xffff;
+        if (n >= 4 && w[i + 1] < bound && w[i + 2] < bound && (tag[w[i + 1]] & 1)) {
+            int ok = (op == 127 || op == 129 || op == 131 || op == 133 || op == 142) ||
+                     (op == 12 && n >= 5 && glsl_ext && w[i + 3] == glsl_ext && spv_fp16_safe_glsl(w[i + 4]));
+            if (ok && !(tag[w[i + 2]] & (2 | 4 | 8))) tag[w[i + 2]] |= 16;
+        }
+    }
     uint32_t nadd = 0;
-    for (uint32_t id = 1; id < bound; id++) if ((tag[id] & (8 | 4 | 2)) == 8) nadd++;
-    if (!nadd) { free(tag); return w; }
+    for (uint32_t id = 1; id < bound; id++) if ((tag[id] & (16 | 8 | 4 | 2)) == 16) nadd++;
+    if (!nadd) { free(ioff); free(tag); free(ptr_sc); free(ptr_root); return w; }
     uint32_t new_nw = nw + 3u * nadd;
     uint32_t *out = malloc((size_t)new_nw * 4);
-    if (!out) { free(tag); return w; }
+    if (!out) { free(ioff); free(tag); free(ptr_sc); free(ptr_root); return w; }
     memcpy(out, w, (size_t)insert_pos * 4);
     uint32_t at = insert_pos;
     for (uint32_t id = 1; id < bound; id++) {
-        if ((tag[id] & (8 | 4 | 2)) == 8) {
+        if ((tag[id] & (16 | 8 | 4 | 2)) == 16) {
             out[at++] = (3u << 16) | 71u;
             out[at++] = id;
             out[at++] = 0u;
         }
     }
     memcpy(out + at, w + insert_pos, (size_t)(nw - insert_pos) * 4);
+    free(ioff);
     free(tag);
+    free(ptr_sc);
+    free(ptr_root);
     free(w);
     *nw_io = new_nw;
     return out;
