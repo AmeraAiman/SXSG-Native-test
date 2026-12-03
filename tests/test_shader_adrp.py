@@ -30,7 +30,7 @@ class ShaderAdrp(unittest.TestCase):
         sys.path.insert(0, str(TOOLS))
         spec = importlib.util.spec_from_file_location('shader_split_adrp', TOOLS / 'shader_split.py')
         cls.s = importlib.util.module_from_spec(spec)
-        with patch.dict(os.environ, {'DM_GAME': '0100000000010000'}):
+        with patch.dict(os.environ, {'DM_GAME': '01005EA01C0FC000'}):
             spec.loader.exec_module(cls.s)
 
     def test_preceding_page_instruction(self):

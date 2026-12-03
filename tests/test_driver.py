@@ -111,37 +111,43 @@ class DriverTest(unittest.TestCase):
 
     def test_stale_sources(self):   # porter host: the rewriter's sources the device's modules were made with, against this checkout's
         import hashlib
+        from unittest import mock
         from porter import host
-        tools = REPO / 'nxnative/dm/tools'
-        def row(rel, ok=True): return (hashlib.sha256((tools / rel).read_bytes()).hexdigest() if ok else '0' * 64) + '  ' + rel
-        fft, other = '010038B015560000', '01004AB00A260000'   # two games with patches.py
-        good = [row('patch_nso.py'), row('sdk_patches.py'), row(f'../games/{fft}/patches.py'), row(f'../games/{other}/patches.py', ok=False), '0' * 64 + '  ../../../../build/fpslock/patches.py']
-        self.assertEqual(host.stale_sources('\n'.join(good), fft), [])   # another game's patches and a file outside the repository do not count
-        self.assertEqual(host.stale_sources('\n'.join([row('patch_nso.py', ok=False)] + good[1:]), fft), ['patch_nso.py'])
-        self.assertEqual(host.stale_sources('\n'.join(good[:2] + [row(f'../games/{fft}/patches.py', ok=False)]), fft), [f'../games/{fft}/patches.py'])
-        self.assertEqual(host.stale_sources('\n'.join(good[:2]), fft), [f'../games/{fft}/patches.py'])   # patches registered for the game since the port
+        g1, g2 = '0100AAA000001000', '0100AAA000002000'
+        with tempfile.TemporaryDirectory(prefix='nx2a_stale_') as td:
+            dm = Path(td); tools = dm / 'tools'; tools.mkdir()
+            for f in ('patch_nso.py', 'sdk_patches.py'): shutil.copy2(REPO / 'nxnative/dm/tools' / f, tools / f)
+            for gid, txt in ((g1, 'CUTS = {"a": []}\n'), (g2, 'CUTS = {"b": []}\n')):
+                gd = dm / 'games' / gid; gd.mkdir(parents=True); (gd / 'patches.py').write_text(txt, encoding='utf-8')
+            def row(rel, ok=True): return (hashlib.sha256((tools / rel).read_bytes()).hexdigest() if ok else '0' * 64) + '  ' + rel
+            with mock.patch.object(host, 'DM', dm):
+                good = [row('patch_nso.py'), row('sdk_patches.py'), row(f'../games/{g1}/patches.py'), row(f'../games/{g2}/patches.py', ok=False), '0' * 64 + '  ../../../../build/fpslock/patches.py']
+                self.assertEqual(host.stale_sources('\n'.join(good), g1, tools=tools), [])
+                self.assertEqual(host.stale_sources('\n'.join([row('patch_nso.py', ok=False)] + good[1:]), g1, tools=tools), ['patch_nso.py'])
+                self.assertEqual(host.stale_sources('\n'.join(good[:2] + [row(f'../games/{g1}/patches.py', ok=False)]), g1, tools=tools), [f'../games/{g1}/patches.py'])
+                self.assertEqual(host.stale_sources('\n'.join(good[:2]), g1, tools=tools), [f'../games/{g1}/patches.py'])
 
     def test_stale_sdk_patches(self):   # porter host: a changed sdk_patches.py counts only when it changes what the port's modules got
         import hashlib
         from porter import host
         tools = REPO / 'nxnative/dm/tools'
         def row(rel, ok=True): return (hashlib.sha256((tools / rel).read_bytes()).hexdigest() if ok else '0' * 64) + '  ' + rel
-        bdsp, sdk = '0100000011D90000', '2d369d9999e3e10e665106f840ffff9b'   # Brilliant Diamond (no patches.py) and its SDK 11.4.3 build, which sdk_patches.py cuts
+        sxsg, sdk = '01005EA01C0FC000', '311deab1f062b504f3d646a49ddcd4e8'   # SXSG (no patches.py) and its SDK build, which sdk_patches.py cuts
         cuts = host._tables(tools / 'sdk_patches.py')['CUTS'][sdk]
         def tsv(rows): return f'# BUILD_ID\t{sdk}\n' + ''.join(f'{o:#x}\t{ob}\t{nb}\t{why}\n' for o, ob, nb, why in rows)
         main = host.module_tables('# BUILD_ID\t94ceae325c205c4b9d6f7235552f28fd\n', '# BUILD_ID\t94ceae325c205c4b9d6f7235552f28fd\n')
         record = '\n'.join([row('patch_nso.py'), row('sdk_patches.py', ok=False)])
         self.assertEqual(host.module_tables(tsv(cuts), '')['cuts'][0], (cuts[0][0], cuts[0][1], cuts[0][2]))
-        self.assertEqual(host.stale_sources(record, bdsp, modules=[main, host.module_tables(tsv(cuts), f'# BUILD_ID\t{sdk}\n')]), [])   # changed for other builds only
-        self.assertEqual(host.stale_sources(record, bdsp, modules=[main, host.module_tables(tsv(cuts[:-1]), '')]), ['sdk_patches.py'])   # a cut of its build added since
-        self.assertEqual(host.stale_sources(record, bdsp, modules=[host.module_tables(tsv([]), '')]), ['sdk_patches.py'])
-        self.assertEqual(host.stale_sources(record, bdsp), ['sdk_patches.py'])   # nothing known of the modules
-        self.assertEqual(host.stale_sources(record, bdsp, modules=[]), ['sdk_patches.py'])
+        self.assertEqual(host.stale_sources(record, sxsg, modules=[main, host.module_tables(tsv(cuts), f'# BUILD_ID\t{sdk}\n')]), [])   # changed for other builds only
+        self.assertEqual(host.stale_sources(record, sxsg, modules=[main, host.module_tables(tsv(cuts[:-1]), '')]), ['sdk_patches.py'])   # a cut of its build added since
+        self.assertEqual(host.stale_sources(record, sxsg, modules=[host.module_tables(tsv([]), '')]), ['sdk_patches.py'])
+        self.assertEqual(host.stale_sources(record, sxsg), ['sdk_patches.py'])   # nothing known of the modules
+        self.assertEqual(host.stale_sources(record, sxsg, modules=[]), ['sdk_patches.py'])
         main_cut = [(0x100, '00', '01', 'fps')]   # a --fps60 port: its extra cuts follow main's registered ones (none here)
         fps = host.module_tables(tsv(main_cut).replace(sdk, '94ceae325c205c4b9d6f7235552f28fd'), '')
         sdk_mod = host.module_tables(tsv(cuts), '')
-        self.assertEqual(host.stale_sources(record, bdsp, modules=[fps, sdk_mod]), ['sdk_patches.py'])
-        self.assertEqual(host.stale_sources(record + '\n' + '0' * 64 + '  ../../../../build/fpslock/patches.py', bdsp, modules=[fps, sdk_mod]), [])
+        self.assertEqual(host.stale_sources(record, sxsg, modules=[fps, sdk_mod]), ['sdk_patches.py'])
+        self.assertEqual(host.stale_sources(record + '\n' + '0' * 64 + '  ../../../../build/fpslock/patches.py', sxsg, modules=[fps, sdk_mod]), [])
 
 
 class HostDevice(Adb):   # porter host's made-up device: a port's data pack (nx2a-data.json, mods/) and its installed APK
@@ -164,7 +170,7 @@ class HostDevice(Adb):   # porter host's made-up device: a port's data pack (nx2
 
 
 class HostTest(unittest.TestCase):   # porter host's update(): its refusals, the debug or release build and the install, without an NDK (build.py is stood in for)
-    BDSP, SDK = '0100000011D90000', '2d369d9999e3e10e665106f840ffff9b'   # Brilliant Diamond: a registered version, no patches.py of its own, an SDK build that sdk_patches.py cuts
+    SXSG, SDK = '01005EA01C0FC000', '311deab1f062b504f3d646a49ddcd4e8'   # SXSG: registered v0, no patches.py of its own, an SDK build that sdk_patches.py cuts
 
     def setUp(self):
         from unittest import mock
@@ -188,7 +194,7 @@ class HostTest(unittest.TestCase):   # porter host's update(): its refusals, the
         tools = REPO / 'nxnative/dm/tools'
         record = ''.join(f'{hashlib.sha256((tools / r).read_bytes()).hexdigest()}  {r}\n' for r in ('patch_nso.py', 'nso_code.py', 'nso_asm.py', 'sdk_patches.py'))
         cuts = self.host._tables(tools / 'sdk_patches.py')['CUTS'][self.SDK]
-        manifest = dict(title_id=self.BDSP, package=PKG, version='v393216', profile_h=self.host.profile_hash(self.BDSP)); manifest.update(man)
+        manifest = dict(title_id=self.SXSG, package=PKG, version='v0', profile_h=self.host.profile_hash(self.SXSG)); manifest.update(man)
         return {'nx2a-data.json': json.dumps({k: v for k, v in manifest.items() if v is not None}), 'mods/build_src.sha256': record,
                 'mods/sdk.cuts.tsv': f'# BUILD_ID\t{self.SDK}\n' + ''.join(f'{o:#x}\t{ob}\t{nb}\t{w}\n' for o, ob, nb, w in cuts), 'mods/sdk.obs.tsv': f'# BUILD_ID\t{self.SDK}\n'}
 
@@ -202,7 +208,7 @@ class HostTest(unittest.TestCase):   # porter host's update(): its refusals, the
         self.refused(self.files(title_id='0100000011D9000'), 'not a title ID')
         self.refused(self.files(title_id=None), 'no title ID')
         self.refused(self.files(title_id='0100000000000ABC'), 'no profile of')
-        self.refused(self.files(version='v458752'), 'not a version the profile')   # a derived profile's port, with its own alias region
+        self.refused(self.files(version='v65536'), 'not a version the profile')   # a derived profile's port, with its own alias region
         self.refused(self.files(profile_h=None), 'no profile_h')                    # a pack from before porter recorded it
         self.refused(self.files(profile_h='0' * 64), 'another profile')             # --alias-headroom, or the profile changed since
         f = self.files(); f['mods/build_src.sha256'] = f['mods/build_src.sha256'].replace(f['mods/build_src.sha256'][:64], '0' * 64)
@@ -218,7 +224,7 @@ class HostTest(unittest.TestCase):   # porter host's update(): its refusals, the
         no_fc = cur.replace(b'#define DM_GAME_FPS_CEILING 0\n', b'')
         old = no_fc.replace(b'#define DM_GAME_TEX_CPU_UNCACHED 0\n', b'')
         def check(header, h):
-            with mock.patch.object(self.host, 'profile_header', return_value=header): self.host.check_profile(PKG, dict(version='v393216', profile_h=h), self.BDSP)
+            with mock.patch.object(self.host, 'profile_header', return_value=header): self.host.check_profile(PKG, dict(version='v0', profile_h=h), self.SXSG)
         for h in (sha(cur), sha(no_fc), sha(old)): check(cur, h)
         check(no_fc, sha(no_fc))                                  # a header that has no FPS_CEILING line yet
         live = cur.replace(b'FPS_CEILING 0', b'FPS_CEILING 30')   # fps_ceiling 30: a different behaviour, so the older port is refused
@@ -231,17 +237,17 @@ class HostTest(unittest.TestCase):   # porter host's update(): its refusals, the
     def test_profile_header_lf(self):   # game.py header writes LF bytes on every OS (Windows' text mode wrote CRLF, so porter host refused every port), and a CRLF-hashed port is still accepted
         import hashlib
         from unittest import mock
-        header = self.host.profile_header(self.BDSP)
+        header = self.host.profile_header(self.SXSG)
         self.assertNotIn(b'\r', header)
         sys.path.insert(0, str(self.host.DM / 'games'))
         try: import game
         finally: sys.path.pop(0)
-        self.assertEqual(header, game.header(game.load(self.BDSP)).encode())   # the bytes porter port hashes are game.py's text as it is
+        self.assertEqual(header, game.header(game.load(self.SXSG)).encode())   # the bytes porter port hashes are game.py's text as it is
         old = self.t / 'gen' / 'game_profile.h'; old.parent.mkdir(); old.write_bytes(header.replace(b'\n', b'\r\n'))   # a CRLF header a build made before: written again as LF
-        subprocess.run([sys.executable, str(self.host.DM / 'games/game.py'), 'header', self.BDSP, str(old)], check=True)
+        subprocess.run([sys.executable, str(self.host.DM / 'games/game.py'), 'header', self.SXSG, str(old)], check=True)
         self.assertEqual(old.read_bytes(), header)
         def check(header, h):
-            with mock.patch.object(self.host, 'profile_header', return_value=header): self.host.check_profile(PKG, dict(version='v393216', profile_h=h), self.BDSP)
+            with mock.patch.object(self.host, 'profile_header', return_value=header): self.host.check_profile(PKG, dict(version='v0', profile_h=h), self.SXSG)
         lf = b'#define A 1\n#define DM_GAME_FPS_CEILING 0\n'
         crlf = lf.replace(b'\n', b'\r\n')
         for made in (lf, crlf):   # the header made again here, either way
@@ -249,19 +255,19 @@ class HostTest(unittest.TestCase):   # porter host's update(): its refusals, the
             check(made, hashlib.sha256(crlf).hexdigest())                      # a port made on Windows before the fix
             check(made, hashlib.sha256(b'#define A 1\r\n').hexdigest())        # ... and before FPS_CEILING was added
             with self.assertRaises(BuildError): check(made, hashlib.sha256(b'#define A 2\n').hexdigest())
-        self.assertIn('Pokémon'.encode('utf-8'), header)
+        self.assertIn(b'Sonic X Shadow Generations', header)
         legacy = 'Pokémon\r\n'.encode('utf-8')   # the Windows form of a header is CRLF and UTF-8 on every OS
         self.assertEqual(self.host.windows_text('Pokémon\n'.encode('utf-8')), legacy)
-        check(header, hashlib.sha256(self.host.windows_text(header)).hexdigest())   # Brilliant Diamond ported on Windows before the fix
+        check(header, hashlib.sha256(self.host.windows_text(header)).hexdigest())
 
     def test_update(self):
         for debuggable in (False, True):
             self.builds.clear()
-            dev = HostDevice(self.t / 'a.apk', self.files(title_id=self.BDSP.lower()), debuggable)
+            dev = HostDevice(self.t / 'a.apk', self.files(title_id=self.SXSG.lower()), debuggable)
             out = self.host.update(dev, PKG, jobs=2)
-            self.assertEqual((out['title_id'], out['debug']), (self.BDSP, debuggable))
+            self.assertEqual((out['title_id'], out['debug']), (self.SXSG, debuggable))
             self.assertEqual(len(self.builds), 1); b = self.builds[0]
-            self.assertEqual(b[b.index('--game') + 1], self.BDSP); self.assertEqual('--release' in b, not debuggable)
+            self.assertEqual(b[b.index('--game') + 1], self.SXSG); self.assertEqual('--release' in b, not debuggable)
             apk = self.t / 'installed.apk'; apk.write_bytes(dev.installed_apk); self.assertEqual(libs(apk)['libdmhost.so'], b'\x7fELF new host' * 8)
             from porter.pipeline import UI_FONT
             with zipfile.ZipFile(apk) as z: self.assertEqual(z.read('assets/font/ui.bin'), UI_FONT.read_bytes())   # the overlay font an older port lacks

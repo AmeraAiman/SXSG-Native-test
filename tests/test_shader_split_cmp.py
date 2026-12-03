@@ -7,7 +7,7 @@ TOOLS = ROOT / 'nxnative/dm/gfx/tools'
 
 
 def load_split():
-    os.environ.setdefault('DM_GAME', '0100000000010000')   # the module reads a profile at import; any one in dm/games does
+    os.environ.setdefault('DM_GAME', '01005EA01C0FC000')   # the module reads a profile at import; any one in dm/games does
     sys.path.insert(0, str(TOOLS))
     spec = importlib.util.spec_from_file_location('shader_split_under_test', TOOLS / 'shader_split.py')
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)

@@ -27,7 +27,7 @@ class HeapsShaders(unittest.TestCase):
         sys.path.insert(0, str(TOOLS))
         spec = importlib.util.spec_from_file_location('split_heaps_test', TOOLS / 'shader_split.py')
         cls.s = importlib.util.module_from_spec(spec)
-        with patch.dict(os.environ, {'DM_GAME': '0100000000010000'}): spec.loader.exec_module(cls.s)
+        with patch.dict(os.environ, {'DM_GAME': '01005EA01C0FC000'}): spec.loader.exec_module(cls.s)
         ctl = bytearray(0x880); ctl[:4] = cls.s.CTL_MAGIC
         code = cls.s.CS_MAGIC + bytes(0xfc)
         struct.pack_into('<I', ctl, 0x20, len(ctl))

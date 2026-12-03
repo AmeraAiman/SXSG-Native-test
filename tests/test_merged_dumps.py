@@ -103,7 +103,7 @@ class MergedDumps(unittest.TestCase):
 
     def test_inspect_json_remains_one_document_with_warning(self):
         from porter import cli, config
-        base = 0x010043B013C5C000   # a supported profile, with no game data
+        base = 0x01005EA01C0FC000   # a supported profile, with no game data
         for tids, expected_status in (([base, base + 0x800], 0),
                                       ([base + 0x800, base + 0x1001], 2)):
             with self.subTest(tids=tids):

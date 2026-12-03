@@ -48,7 +48,7 @@ class CpkReader(unittest.TestCase):
 class SizedShader(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        os.environ.setdefault('DM_GAME', '0100000000010000')
+        os.environ.setdefault('DM_GAME', '01005EA01C0FC000')
         spec = importlib.util.spec_from_file_location('split_cpk_under_test', TOOLS / 'shader_split.py')
         cls.s = importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.s)
 

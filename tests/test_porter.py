@@ -13,7 +13,7 @@ from porter.upstream import android_profile, game          # noqa: E402
 # The pipeline's messages hold "→" (mem_profile's alias region line): stdout as porter.cli.main sets it, or the Windows release runner's cp1252 pipe fails the test
 if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
-NEO = '010043B013C5C000'
+SXSG = '01005EA01C0FC000'
 
 
 def profile_dir(rows, gid='0100000000AAA000'):
@@ -28,15 +28,20 @@ def profile_dir(rows, gid='0100000000AAA000'):
 class AndroidProfiles(unittest.TestCase):
     def tearDown(self): os.environ.pop('DM_GAMES_DIR', None)
 
-    def test_neo(self):
-        p = profiles.load(NEO)
-        self.assertEqual(p.status, 'playable'); self.assertEqual(p.package, 'org.nx2a.neo'); self.assertTrue(p.landscape)
-        self.assertEqual(p.settings, {'docked': '0', 'overlay': '1', 'rumble': '1'}); self.assertEqual(p.requires, ['bcn'])
+    def test_sxsg(self):
+        p = profiles.load(SXSG)
+        self.assertEqual(p.status, 'experimental'); self.assertEqual(p.package, 'org.nx2a.t01005ea01c0fc000'); self.assertTrue(p.landscape)
+        self.assertEqual(p.settings, {}); self.assertEqual(p.requires, [])
 
     def test_only_android_profiles_listed(self):
-        rows = profiles.all_entries()
-        self.assertIn(NEO, [r.id for r in rows]); self.assertTrue(all(r.android for r in rows))
-        self.assertGreater(len(profiles.all_entries(android_only=False)), len(rows))
+        d = profile_dir([], '0100000000AAB000')
+        (d / 'android.tsv').unlink()
+        try:
+            rows = profiles.all_entries()
+            self.assertIn(SXSG, [r.id for r in rows]); self.assertTrue(all(r.android for r in rows))
+            self.assertGreater(len(profiles.all_entries(android_only=False)), len(rows))
+        finally:
+            shutil.rmtree(d.parent, ignore_errors=True)
 
     def test_vulkan_driver_key(self):   # android.tsv vulkan_driver: the driver the profile was tested with (porter packs Turnip for 'turnip')
         self.assertEqual(android_profile.load(profile_dir([('status', 'boots')]).name).vulkan_driver, 'system')
@@ -83,7 +88,7 @@ class AndroidProfiles(unittest.TestCase):
             with self.assertRaises(android_profile.ProfileError, msg=rows): android_profile.load(d.name)
 
     def test_header_default_layout(self):   # the ergonomic layouts (the themes' design), the tablet's then the phone's, the same controls in each
-        h = android_profile.header(android_profile.load(NEO))
+        h = android_profile.header(android_profile.load(SXSG))
         rx = r'\{(OV_\w+), (-?[\d.]+)f, (-?[\d.]+)f, ([\d.]+)f, ([\d.]+)f, ([\d.]+)f, (\w+), "([^"]*)", "(\w+)"\}'
         tablet, phone = (re.findall(rx, h.split(f'#define DM_AOV_{n}')[1].split('#define')[0]) for n in ('TABLET', 'PHONE'))
         self.assertEqual((len(tablet), len(phone)), (16, 16)); self.assertIn('#define DM_AOV_N 16', h)
@@ -100,7 +105,7 @@ class AndroidProfiles(unittest.TestCase):
         with self.assertRaises(android_profile.ProfileError): android_profile.load(profile_dir([('status', 'boots'), ('overlay', 'a 0.5 0.5')]).name)
 
     def test_theme_mapping(self):   # porter packs the game's own pack, the ergo pack for a game the table does not name
-        self.assertEqual(android_profile.theme(NEO).name, 'neotwewy'); self.assertEqual(android_profile.theme(NEO.lower()).name, 'neotwewy')
+        self.assertEqual(android_profile.theme(SXSG).name, 'sxsg'); self.assertEqual(android_profile.theme(SXSG.lower()).name, 'sxsg')
         self.assertEqual(android_profile.theme('0100000000AAA000').name, 'ergo')
         rows = [l.split('\t') for l in (android_profile.THEMES / 'themes.tsv').read_text(encoding='utf-8').splitlines() if l and not l.startswith('#')]
         self.assertEqual(len({r[0] for r in rows}), len(rows))   # one pack per game
@@ -129,7 +134,7 @@ class AndroidProfiles(unittest.TestCase):
     def test_apk_assets(self):   # mkapk.py --asset: the theme's files as assets/overlay/<name>, nothing of the other packs
         t = Path(tempfile.mkdtemp(prefix='nx2a_test_apk_'))
         try:
-            so = t / 'libdmhost.so'; so.write_bytes(b'\x7fELF' + b'\0' * 60); pack = android_profile.theme(NEO)
+            so = t / 'libdmhost.so'; so.write_bytes(b'\x7fELF' + b'\0' * 60); pack = android_profile.theme(SXSG)
             args = [a for f in ('theme.tsv', 'tablet.png', 'phone.png') for a in ('--asset', f'overlay/{f}={pack / f}')]
             import subprocess, zipfile
             subprocess.run([sys.executable, str(REPO / 'nxnative/dm/android/apk/mkapk.py'), str(so), str(t / 'a.apk'), str(t / 'k.json'), '--lib', 'dmhost'] + args,
@@ -169,19 +174,19 @@ class DataPack(unittest.TestCase):
             (t / 'romfs/Data').mkdir(parents=True); (t / 'romfs/Data/a.bin').write_bytes(b'y' * 20)
             (t / 'aoc/1').mkdir(parents=True); (t / 'aoc/1/d.bin').write_bytes(b'z')
             (t / 'shaders.dmsv').write_bytes(b'DMSV')
-            p = profiles.load(NEO)
-            man = datapack.build(t / 'out-data', profile=p, version='v196608', display='1.03', patched=t / 'patched', romfs=t / 'romfs', shaders=t / 'shaders.dmsv',
+            p = profiles.load(SXSG)
+            man = datapack.build(t / 'out-data', profile=p, version='v0', display='1.00', patched=t / 'patched', romfs=t / 'romfs', shaders=t / 'shaders.dmsv',
                                  aoc=t / 'aoc', language='ja')
             o = t / 'out-data'
             self.assertTrue((o / 'mods/main.patched.bin').is_file()); self.assertTrue((o / 'RomFS/Data/a.bin').is_file()); self.assertTrue((o / 'aoc/1/d.bin').is_file())
             env = (o / 'env.txt').read_text()
-            self.assertIn('DM_LANG=ja', env); self.assertIn('DM_AOC_DIR=/sdcard/Android/data/org.nx2a.neo/files/aoc', env)
-            self.assertEqual((o / 'settings.txt').read_text(), 'docked=0\noverlay=1\nrumble=1\n')
-            self.assertEqual((man['files'], man['bytes'], man['dlc'], man['requires']), (4, 35, [1], ['bcn']))   # the installer checks requires
-            self.assertEqual(datapack.read_manifest(o)['package'], 'org.nx2a.neo')
-            datapack.build(t / 'touch-data', profile=p, version='v196608', display='1.03', patched=t / 'patched', romfs=t / 'romfs', shaders=t / 'shaders.dmsv',
-                           settings=pipeline.TOUCH_SETTINGS)   # --touch: the gamepad starts hidden, the profile's other settings stay
-            self.assertEqual((t / 'touch-data/settings.txt').read_text(), 'docked=0\noverlay=0\nrumble=1\n')
+            self.assertIn('DM_LANG=ja', env); self.assertIn('DM_AOC_DIR=/sdcard/Android/data/org.nx2a.t01005ea01c0fc000/files/aoc', env)
+            self.assertFalse((o / 'settings.txt').exists())
+            self.assertEqual((man['files'], man['bytes'], man['dlc'], man['requires']), (4, 35, [1], []))
+            self.assertEqual(datapack.read_manifest(o)['package'], 'org.nx2a.t01005ea01c0fc000')
+            datapack.build(t / 'touch-data', profile=p, version='v0', display='1.00', patched=t / 'patched', romfs=t / 'romfs', shaders=t / 'shaders.dmsv',
+                           settings=pipeline.TOUCH_SETTINGS)   # --touch: the gamepad starts hidden
+            self.assertEqual((t / 'touch-data/settings.txt').read_text(), 'overlay=0\n')
             bare = android_profile.load(profile_dir([('status', 'experimental')]).name); os.environ.pop('DM_GAMES_DIR', None)   # no setting rows: --touch alone still writes the file
             datapack.build(t / 'bare-data', profile=bare, version='v196608', display='1.03', patched=t / 'patched', romfs=t / 'romfs', shaders=t / 'shaders.dmsv', settings=pipeline.TOUCH_SETTINGS)
             self.assertEqual((t / 'bare-data/settings.txt').read_text(), 'overlay=0\n')
@@ -208,8 +213,9 @@ class DataPack(unittest.TestCase):
 
 class Experimental(unittest.TestCase):
     def test_ios_profile_copied_with_experimental_android_tsv(self):   # an iOS-only profile is copied out of the repository, never edited in place
-        ios_only = '010099C022B96000'   # Super Mario Galaxy: an iOS profile without android.tsv or patches.py (it renders with Vulkan itself, which the Android host does not take)
+        ios_only = '010099C022B96000'
         t = Path(tempfile.mkdtemp(prefix='nx2a_test_exp_')); environ = dict(os.environ)
+        d = profile_dir([], ios_only); (d / 'android.tsv').unlink()
         try:
             port = pipeline.Port(pipeline.Options(folder=t, experimental=True)); port.env = {}; port.work = t / f'{ios_only}_build'; port.o.keys = None
             g, ap = port.experimental_profile(game.load(ios_only), ios_only)
@@ -219,7 +225,7 @@ class Experimental(unittest.TestCase):
             self.assertFalse((g.dir / 'patches.py').exists())   # patch_nso.py finds the per-build cuts in dm/games
             self.assertEqual(os.environ.get('DM_GAMES_FIRST'), '1')
         finally:
-            os.environ.clear(); os.environ.update(environ); shutil.rmtree(t, ignore_errors=True)
+            os.environ.clear(); os.environ.update(environ); shutil.rmtree(d.parent, ignore_errors=True); shutil.rmtree(t, ignore_errors=True)
 
     @staticmethod
     def _npdm(exefs, flags):   # a main.npdm: META magic, the flags byte (bit 0 Is64BitInstruction) at 0xC
@@ -411,7 +417,7 @@ class Misc(unittest.TestCase):
         finally: shutil.rmtree(d, ignore_errors=True)
 
     def test_app_stem(self):
-        self.assertEqual(pipeline.app_stem(game.load(NEO), 'NEO'), 'NeoTheWorldEndsWithYou')
+        self.assertEqual(pipeline.app_stem(game.load(SXSG), 'SXSG'), 'SonicXShadowGenerations')
 
     def test_disk_space(self):   # twice the game files, less what the build folder holds, plus 1 GB
         from types import SimpleNamespace as NS

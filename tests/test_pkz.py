@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
-with patch.dict(os.environ, DM_GAME='010015100B514000'):
+with patch.dict(os.environ, DM_GAME='01005EA01C0FC000'):
     spec = importlib.util.spec_from_file_location('pkz_shader_split', REPO / 'nxnative/dm/gfx/tools/shader_split.py')
     split = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(split)
