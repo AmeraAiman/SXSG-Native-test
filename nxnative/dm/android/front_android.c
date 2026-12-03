@@ -1824,9 +1824,11 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     snprintf(p, sizeof p, "%s/shaders.dmsv", g_root); setenv("DM_VK_SHADERS", p, 0);
     snprintf(p, sizeof p, "%s/env.txt", g_root); env_file(p);
     if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull) {
+        long max_mhz = sxsg_cpu_max_mhz();
+        int low_clock = max_mhz > 0 && max_mhz < 2600;
         setenv("DM_VK_LRZ_TOUCH", "0", 0);
         setenv("DM_VK_SETSPLIT", "1", 0);
-        setenv("DM_VK_CB_DRAWS", "0", 0);
+        setenv("DM_VK_CB_DRAWS", low_clock ? "128" : "0", 0);
         setenv("DM_VK_FDZ", "0", 0);
         setenv("DM_VK_BC_DRAW", "2", 0);
         setenv("DM_SVC_SPIN", "1", 0);
@@ -1838,7 +1840,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_SXS_FAST_SSSS", "1", 0);
         setenv("DM_SXS_FAST_AO", "1", 0);
         setenv("DM_VK_SWAP_IMAGES", "3", 0);
-        setenv("DM_VK_PQ_MAX", "1", 0);
+        setenv("DM_VK_PQ_MAX", low_clock ? "2" : "1", 0);
     }
     { g_program_index = (int)(DM_GAME_PROGRAM_ID & 0xfffu);
       // FindClass from this native callback can use the system class loader, which
@@ -1870,7 +1872,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
           } else {
               setenv("DM_SVC_SPIN_US", low_clock ? "0" : "8", 0);
           }
-          LOG("SXSG CPU max %ld MHz (%s): DM_SVC_SPIN_US=%s", max_mhz, low_clock ? "mid/low" : "flagship", getenv("DM_SVC_SPIN_US") ? getenv("DM_SVC_SPIN_US") : "0");
+          LOG("SXSG CPU max %ld MHz (%s): spin=%s cb_draws=%s pq_max=%s", max_mhz, low_clock ? "mid/low" : "flagship", getenv("DM_SVC_SPIN_US") ? getenv("DM_SVC_SPIN_US") : "0", getenv("DM_VK_CB_DRAWS") ? getenv("DM_VK_CB_DRAWS") : "128", getenv("DM_VK_PQ_MAX") ? getenv("DM_VK_PQ_MAX") : "4");
       }
       // A standalone Program 1 APK and a companion bundled under program1/ both use the same host.
       char id[32]; snprintf(id, sizeof id, "%016llx", (unsigned long long)((DM_GAME_PROGRAM_ID & ~0xfffull) | (unsigned)g_program_index)); setenv("DM_PROGRAM_ID", id, 1);

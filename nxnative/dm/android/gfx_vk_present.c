@@ -184,7 +184,7 @@ static int cas_setup(void) {
     if (!g_cas.dsl) {
         VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
         VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, 0, 1, &b};
-        VkPushConstantRange pr = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 12 * sizeof(float)};
+        VkPushConstantRange pr = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 20 * sizeof(float)};
         VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8};
         VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, 8, 1, &ps};
         VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, NULL, 0, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST,
@@ -257,7 +257,7 @@ static int swap_make(void) {
         for (uint32_t i = 0; i < npm; i++) if (pm[i] == VK_PRESENT_MODE_MAILBOX_KHR) { pmode = VK_PRESENT_MODE_MAILBOX_KHR; break; }
     } }
     VkSurfaceTransformFlagBitsKHR turn = (VkSurfaceTransformFlagBitsKHR)(caps.currentTransform & (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR));
-    g_pre = want && turn && (caps.supportedTransforms & turn) && V.has_dynrender && rot_setup() ? turn : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    g_pre = want && turn && (caps.supportedTransforms & turn) && V.has_dynrender && (cas_enabled() || rot_setup()) ? turn : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     g_next = g_pre == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ? g_sext : (VkExtent2D){g_sext.height, g_sext.width};
     VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, NULL, 0, g_surf, n, g_sfmt, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, g_next, 1,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, g_pre,
@@ -662,8 +662,13 @@ static void ov_raster(uint8_t *px, uint32_t w, uint32_t h, uint32_t sh) {
         else ov_circle(px, w, h + sh, x, y, r, 2.5f);
     }
 }
-typedef struct { float pos[4], uv[4], alpha; } ov_quad;
-static void ov_draw(VkCommandBuffer cb, const ov_quad *q) { vkCmdPushConstants(cb, g_ov.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof *q, q); vkCmdDraw(cb, 6, 1, 0, 0); }
+typedef struct { float pos[4], uv[4], alpha, rot; } ov_quad;
+static float g_ov_rot;
+static void ov_draw(VkCommandBuffer cb, const ov_quad *q) {
+    ov_quad d = *q; d.rot = g_ov_rot;
+    vkCmdPushConstants(cb, g_ov.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof d, &d);
+    vkCmdDraw(cb, 6, 1, 0, 0);
+}
 static void ov_rect(VkCommandBuffer cb, float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, float alpha) {   // screen pixels, texels
     float W = (float)g_sext.width, H = (float)g_sext.height, tw = (float)g_ov.w, th = (float)(g_ov.h + g_ov.sh + g_ov.ph + g_ov.gh);
     ov_quad q = {{x0 / W * 2 - 1, y0 / H * 2 - 1, x1 / W * 2 - 1, y1 / H * 2 - 1}, {u0 / tw, v0 / th, u1 / tw, v1 / th}, alpha}; ov_draw(cb, &q);
@@ -1066,51 +1071,64 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, im->img, VK_IMAGE_VIEW_TYPE_2D, im->fmt, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         if (vkCreateImageView(V.dev, &vi, NULL, &im->full) != VK_SUCCESS) { im->full = VK_NULL_HANDLE; use_cas = 0; }
     }
+    int direct_rot = 0;
     VkImageLayout lay;
     if (use_cas) {
+        direct_rot = turned;
+        VkImage out_img = direct_rot ? g_simg[idx] : tgt;
+        VkImageView out_view = direct_rot ? g_sview[idx] : tview;
+        VkExtent2D out_ext = direct_rot ? g_next : g_sext;
         int has_ov = want_ov && overlay_ready(cb, k, menu);
         if (im->layout == VK_IMAGE_LAYOUT_UNDEFINED) {
             barrier_stage(cb, im->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
             im->layout = VK_IMAGE_LAYOUT_GENERAL;
         }
-        barrier_stage(cb, tgt, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+        barrier_stage(cb, out_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
         VkDescriptorImageInfo ii = {g_cas.samp, im->full, VK_IMAGE_LAYOUT_GENERAL};
         VkWriteDescriptorSet wr = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, g_cas.set[k], 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii};
         vkUpdateDescriptorSets(V.dev, 1, &wr, 0, NULL);
         int borders = (dx > 0 || dy > 0 || dw < (int)g_sext.width || dh < (int)g_sext.height);
-        VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, tview, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED,
+        VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, out_view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED,
                                         borders ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, {.color = {{0, 0, 0, 1}}}};
-        VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, g_sext}, 1, 0, 1, &ca, NULL, NULL};
+        VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, out_ext}, 1, 0, 1, &ca, NULL, NULL};
         vkCmdBeginRendering(cb, &ri);
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_cas.pipe);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_cas.layout, 0, 1, &g_cas.set[k], 0, NULL);
-        VkViewport cvp = {(float)dx, (float)dy, (float)dw, (float)dh, 0, 1};
-        VkRect2D csc = {{dx, dy}, {(uint32_t)dw, (uint32_t)dh}};
+        VkViewport cvp = {0, 0, (float)out_ext.width, (float)out_ext.height, 0, 1};
+        VkRect2D csc = {{0, 0}, out_ext};
         vkCmdSetViewport(cb, 0, 1, &cvp); vkCmdSetScissor(cb, 0, 1, &csc);
         float iw = (float)im->w, ih = (float)im->h;
         float u0 = cx / iw, u1 = (cx + cw) / iw;
         float v0 = vk_window_bottom_up() ? (cy + ch) / ih : cy / ih;
         float v1 = vk_window_bottom_up() ? cy / ih : (cy + ch) / ih;
         float sharp = cas_sharp();
-        int cas_on = sharp > 0.0f;
-        float peak = -1.0f / (8.0f - 3.0f * sharp);
-        float pc[12] = {
+        float fsr_mode = sharp <= 0.0f ? 0.0f : (cw < dw || ch < dh) ? 2.0f : 1.0f;
+        float rot_flag = direct_rot ? (g_pre == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? 1.0f : -1.0f) : 0.0f;
+        float pc[20] = {
+            (float)dx / g_sext.width * 2.0f - 1.0f, (float)dy / g_sext.height * 2.0f - 1.0f,
+            (float)(dx + dw) / g_sext.width * 2.0f - 1.0f, (float)(dy + dh) / g_sext.height * 2.0f - 1.0f,
             u0, v0, u1 - u0, v1 - v0,
-            1.0f / iw, 1.0f / ih, peak, cas_on ? 1.0f : 0.0f,
-            (cx + 0.5f) / iw, (cy + 0.5f) / ih, (cx + cw - 0.5f) / iw, (cy + ch - 0.5f) / ih
+            iw, ih, 1.0f / iw, 1.0f / ih,
+            (cx + 0.5f) / iw, (cy + 0.5f) / ih, (cx + cw - 0.5f) / iw, (cy + ch - 0.5f) / ih,
+            sharp, fsr_mode, rot_flag, 0.0f
         };
         vkCmdPushConstants(cb, g_cas.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
-        vkCmdDraw(cb, 3, 1, 0, 0);
+        vkCmdDraw(cb, 6, 1, 0, 0);
         if (has_ov) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.pipe);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ov.layout, 0, 1, &g_ov.set, 0, NULL);
-            VkViewport vp = {0, 0, (float)g_sext.width, (float)g_sext.height, 0, 1}; VkRect2D sc = {{0, 0}, g_sext};
-            vkCmdSetViewport(cb, 0, 1, &vp); vkCmdSetScissor(cb, 0, 1, &sc);
+            vkCmdSetViewport(cb, 0, 1, &cvp); vkCmdSetScissor(cb, 0, 1, &csc);
+            g_ov_rot = rot_flag;
             ov_render(cb, ovm, menu, fps);
+            g_ov_rot = 0.0f;
         }
         vkCmdEndRendering(cb);
         lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     } else {
+        if (turned && !g_rot.img && !rot_setup()) {
+            // If g_rot setup fails during fallback, blit directly to swapchain image.
+            tgt = g_simg[idx]; tview = g_sview[idx]; turned = 0;
+        }
         barrier_stage(cb, tgt, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
         if (dx > 0 || dy > 0 || dw < (int)g_sext.width || dh < (int)g_sext.height) {
             VkClearColorValue black = {{0, 0, 0, 1}}; VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -1139,7 +1157,7 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
             if (V.has_dynrender) vkCmdEndRendering(cb); else vkCmdEndRenderPass(cb);
         }
     }
-    if (turned) {
+    if (turned && !direct_rot) {
         VkPipelineStageFlags src_s = lay == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT;
         VkAccessFlags src_a = lay == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT : VK_ACCESS_TRANSFER_WRITE_BIT;
         VkImageMemoryBarrier rb[2] = {

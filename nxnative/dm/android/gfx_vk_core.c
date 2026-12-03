@@ -1519,8 +1519,17 @@ static VkMemoryBarrier2 full_barrier(void) {
 }
 static _Thread_local VkCommandBuffer tl_bar_cb;
 static _Thread_local int tl_bar_state;   // 0 = dirty/active pass or unknown, 1 = full ALL_COMMANDS barrier, 2 = graphics pass just ended
+static int narrow_bar_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("DM_VK_NARROW_BAR"); on = !(e && !atoi(e)); }
+    return on;
+}
 void vk_barrier_dirty(void) { tl_bar_cb = VK_NULL_HANDLE; tl_bar_state = 0; }
-void vk_barrier_gfx_pass_end(VkCommandBuffer cb) { tl_bar_cb = cb; tl_bar_state = 2; }
+void vk_barrier_gfx_pass_end_ex(VkCommandBuffer cb, int wmem) {
+    tl_bar_cb = cb;
+    tl_bar_state = (!wmem && narrow_bar_on()) ? 3 : 2;
+}
+void vk_barrier_gfx_pass_end(VkCommandBuffer cb) { vk_barrier_gfx_pass_end_ex(cb, 1); }
 void vk_img_barrier_all(VkCommandBuffer cb) {
     VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b, 0, NULL, 0, NULL);
@@ -1532,6 +1541,20 @@ void vk_img_barrier_dedup(VkCommandBuffer cb) {
 }
 void vk_img_barrier_pass(VkCommandBuffer cb) {
     if (cb == tl_bar_cb && tl_bar_state == 1) { tl_bar_state = 0; return; }
+    if (cb == tl_bar_cb && tl_bar_state == 3) {
+        VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
+        vkCmdPipelineBarrier(cb,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            0, 1, &b, 0, NULL, 0, NULL);
+        tl_bar_cb = cb; tl_bar_state = 0;
+        return;
+    }
     if (cb == tl_bar_cb && tl_bar_state == 2) {
         VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,

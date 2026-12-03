@@ -155,6 +155,7 @@ void vk_img_barrier_all(VkCommandBuffer cb);   // version 1: one global memory b
 void vk_img_barrier_dedup(VkCommandBuffer cb);
 void vk_img_barrier_pass(VkCommandBuffer cb);
 void vk_barrier_gfx_pass_end(VkCommandBuffer cb);
+void vk_barrier_gfx_pass_end_ex(VkCommandBuffer cb, int wmem);
 void vk_barrier_dirty(void);
 extern int g_vk_nubd, g_vk_readback_ranges;
 void vk_tex_prepare(VkCommandBuffer cb, vkimg_t *im);   // first use: transition from UNDEFINED to GENERAL (and upload a packaged texture)

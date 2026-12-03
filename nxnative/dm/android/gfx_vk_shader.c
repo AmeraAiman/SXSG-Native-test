@@ -502,6 +502,82 @@ static int spv_is_fsq_vs(const uint32_t *w, uint32_t nw, uint32_t in_locs, uint3
     free(tag); free(pos_comp); free(ci);
     return !pos_bad && wrote_xy == 3;
 }
+static uint32_t *spv_fp16_relax(uint32_t *w, uint32_t *nw_io) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("DM_VK_FP16"); on = !(e && !atoi(e)); }
+    uint32_t nw = *nw_io;
+    if (!on || !w || nw < 20 || w[0] != 0x07230203u) return w;
+    uint32_t bound = w[3];
+    if (!bound || bound > (1u << 20)) return w;
+    uint32_t fn = 0, insert_pos = 0, glsl_ext = 0, f32_ty = 0;
+    uint8_t *tag = calloc(bound, 1);
+    if (!tag) return w;
+    // tag bits: 1=f32/f32vec type, 2=already RelaxedPrecision, 4=no_relax (FragCoord/coord/deriv/bitcast), 8=candidate
+    for (uint32_t i = 5; i < nw;) {
+        uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (!n || i + n > nw) { free(tag); return w; }
+        if (!insert_pos && ((op >= 19 && op <= 39) || op == 54)) insert_pos = i;
+        if (op == 54) { fn = i; break; }
+        if (op == 11 && n >= 5 && !memcmp(&w[i + 2], "GLSL.std.450", 12)) glsl_ext = w[i + 1];
+        else if (op == 22 && n == 3 && w[i + 2] == 32 && w[i + 1] < bound) { f32_ty = w[i + 1]; tag[f32_ty] |= 1; }
+        else if (op == 23 && n == 4 && f32_ty && w[i + 2] == f32_ty && w[i + 1] < bound) tag[w[i + 1]] |= 1;
+        else if (op == 71 && n >= 3 && w[i + 1] < bound) {
+            if (w[i + 2] == 0) tag[w[i + 1]] |= 2;
+            else if (w[i + 2] == 11 && n >= 4 && w[i + 3] == 15) tag[w[i + 1]] |= 4;   // BuiltIn FragCoord
+        }
+        i += n;
+    }
+    if (!fn || !insert_pos || !f32_ty) { free(tag); return w; }
+    for (uint32_t i = fn; i < nw;) {
+        uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
+        if (!n || i + n > nw) break;
+        if ((op == 61 || op == 65 || op == 66) && n >= 4 && w[i + 2] < bound && w[i + 3] < bound) {
+            if (tag[w[i + 3]] & 4) tag[w[i + 2]] |= 4;
+        }
+        if (((op >= 87 && op <= 97) || op == 105) && n >= 5) {
+            for (uint32_t j = 4; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 4;
+        } else if ((op >= 207 && op <= 215) || op == 109 || op == 110 || op == 124) {
+            for (uint32_t j = 3; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 4;
+            if (n >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= 4;
+        } else if (n >= 4 && w[i + 1] < bound && w[i + 2] < bound && (tag[w[i + 1]] & 1)) {
+            int ok = (op == 127 || op == 129 || op == 131 || op == 133 || op == 136 || op == 142 || op == 148);
+            if (!ok && op == 12 && n >= 5 && glsl_ext && w[i + 3] == glsl_ext) {
+                uint32_t eo = w[i + 4];
+                ok = (eo == 4 || eo == 6 || eo == 26 || eo == 27 || eo == 28 || eo == 29 || eo == 30 ||
+                      eo == 31 || eo == 32 || eo == 37 || eo == 40 || eo == 43 || eo == 46 || eo == 48 ||
+                      eo == 49 || eo == 50 || eo == 66 || eo == 69 || eo == 71 || eo == 79 || eo == 80 || eo == 81);
+            }
+            if (ok) {
+                int tainted = 0;
+                for (uint32_t j = (op == 12 ? 5u : 3u); j < n; j++) {
+                    if (w[i + j] < bound && (tag[w[i + j]] & 4)) { tainted = 1; break; }
+                }
+                if (tainted) tag[w[i + 2]] |= 4; else tag[w[i + 2]] |= 8;
+            }
+        }
+        i += n;
+    }
+    uint32_t nadd = 0;
+    for (uint32_t id = 1; id < bound; id++) if ((tag[id] & (8 | 4 | 2)) == 8) nadd++;
+    if (!nadd) { free(tag); return w; }
+    uint32_t new_nw = nw + 3u * nadd;
+    uint32_t *out = malloc((size_t)new_nw * 4);
+    if (!out) { free(tag); return w; }
+    memcpy(out, w, (size_t)insert_pos * 4);
+    uint32_t at = insert_pos;
+    for (uint32_t id = 1; id < bound; id++) {
+        if ((tag[id] & (8 | 4 | 2)) == 8) {
+            out[at++] = (3u << 16) | 71u;
+            out[at++] = id;
+            out[at++] = 0u;
+        }
+    }
+    memcpy(out + at, w + insert_pos, (size_t)(nw - insert_pos) * 4);
+    free(tag);
+    free(w);
+    *nw_io = new_nw;
+    return out;
+}
 static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     bundle_auto();
     struct { uint64_t key; uint64_t stage; } hk = {key, (uint64_t)stage};
@@ -582,6 +658,7 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
           i += n; } }
     if (stage == 5) spv_shadow_fast_ssss(w, nw, key);
     if (stage == 1) w = spv_shadow_fast_ao(w, &nw, key);
+    if (stage == 1 && !s->depth_repl) w = spv_fp16_relax(w, &nw);
     spv_io_locs(w, nw, &s->in_locs, &s->out_locs);
     if (stage == 0) s->vs_fsq = (uint8_t)spv_is_fsq_vs(w, nw, s->in_locs, s->local[0]);
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, (size_t)nw * 4, w};
