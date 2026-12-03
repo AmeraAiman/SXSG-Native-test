@@ -157,9 +157,9 @@ static void hint_threads_scan(int32_t self) {
     int32_t pick[8]; int npick = 0; pick[npick++] = self;
     if (secs > 0) {
         int sonic = dm_program_index() == 1;
-        long hz = sysconf(_SC_CLK_TCK); double need = (sonic ? 0.10 : 0.15) * secs * (double)(hz > 0 ? hz : 100);
-        int max_extra = sonic ? 5 : 3;
-        for (int k = 0; k < max_extra; k++) {   // Sonic uses 15 worker threads (up to 6 in ADPF); Shadow stays cool at 4
+        long hz = sysconf(_SC_CLK_TCK); double need = (sonic ? 0.08 : 0.15) * secs * (double)(hz > 0 ? hz : 100);
+        int max_extra = sonic ? 7 : 3;
+        for (int k = 0; k < max_extra; k++) {   // Sonic uses 15 worker threads (up to all 8 ADPF slots); Shadow stays cool at 4
             int best = -1; uint64_t bu = 0;
             for (int i = 0; i < nc; i++) {
                 if (cur[i].tid == self) continue;
@@ -394,7 +394,8 @@ void dm_perf_frame(double period) {
         g_work_start = 0;
     }
     g_prev_present = t;
-    static unsigned frames; if (frames++ % 300 == 0) hint_threads_scan((int32_t)gettid());
+    static unsigned frames; unsigned scan_iv = p >= 12000000ll ? 150u : 300u;
+    if (frames++ % scan_iv == 0) hint_threads_scan((int32_t)gettid());
     if (!g_hint) return;
     if (t - g_temp_ts > 2000000000ll) { g_temp_ts = t; dm_android_temps(&g_soc_c, &g_bat_c); }
     static int thermal_lvl;
@@ -407,6 +408,10 @@ void dm_perf_frame(double period) {
         if (thermal_lvl == 2) hint_p = p * 120 / 100;
         else if (thermal_lvl == 1) hint_p = p * 108 / 100;
     } else thermal_lvl = 0;
+    if (p >= 12000000ll && p <= 20000000ll && dm_program_index() == 1 &&
+        (g_soc_c <= -100 || g_soc_c < 72) && (g_bat_c <= -100 || g_bat_c < 39)) {
+        hint_p = p * 85 / 100;   // 14.17 ms ADPF target for 60 FPS Sonic keeps clocks above heavy-draw spikes
+    }
     if (hint_p != g_hint_target && H.update) { H.update(g_hint, hint_p); g_hint_target = hint_p; }
 }
 

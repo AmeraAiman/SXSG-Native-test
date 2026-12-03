@@ -1815,12 +1815,12 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
       if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull) {
           if (g_program_index == 1) {
               // Sonic Generations: 15-worker-thread engine + 2-texture NVN swapchain.
-              // Park immediately in block() (spin_us=0) while keeping G_lock()'s short spin,
-              // overlapping CPU frame with async replay cleanly.
-              setenv("DM_SVC_SPIN_US", "0", 0);
+              // Short spin handoff (16 us, parked-gated wake in hle_thread.c) avoids futex stalls
+              // across Hedgehog Engine job barriers while overlapping CPU frame with async replay.
+              setenv("DM_SVC_SPIN_US", "16", 0);
               setenv("DM_NVN_ACQ_REPLAYED", "0", 0);
           } else {
-              setenv("DM_SVC_SPIN_US", "0", 0);
+              setenv("DM_SVC_SPIN_US", "8", 0);
           }
       }
       // A standalone Program 1 APK and a companion bundled under program1/ both use the same host.

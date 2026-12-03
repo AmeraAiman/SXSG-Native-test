@@ -886,8 +886,11 @@ static uint64_t pace_desired(double period) {   // the frame's desired present t
     if (!V.has_dtiming || !g_swap) return 0;
     if (g_pace_n % 30 == 0) { const char *e = getenv("DM_VK_PACE"); g_pace_on = !(e && !atoi(e)); }
     uint64_t requested_ns = period > 0 ? (uint64_t)(period * 1e9) : 0;
-    // Poll sooner while the panel is still slower than the requested mode.
-    unsigned poll_frames = requested_ns && requested_ns + 100000 < g_refresh_ns ? 15 : 120;
+    static uint64_t last_req_ns; static unsigned mode_poll;
+    if (requested_ns != last_req_ns) { last_req_ns = requested_ns; mode_poll = 30; }
+    // Poll immediately on mode changes, or sooner while the panel is slower than requested.
+    unsigned poll_frames = mode_poll ? 1 : (requested_ns && requested_ns + 100000 < g_refresh_ns ? 15 : 120);
+    if (mode_poll) mode_poll--;
     if (!g_refresh_ns || g_pace_n % poll_frames == 0) {
         VkRefreshCycleDurationGOOGLE rc;
         if (vkGetRefreshCycleDurationGOOGLE(V.dev, g_swap, &rc) == VK_SUCCESS && rc.refreshDuration > 1000000) {
