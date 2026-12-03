@@ -67,6 +67,8 @@ static int turbo_auto(int on) {
     static int64_t since, off_at, hold = 6000000000ll; int64_t now = perf_now(); int late = shown_late();
     int hi_rate = g_game_period > 0 && g_game_period < 12000000ll;
     if (!on) {
+        if (soc <= -100 || bat <= -100) return 0;
+        if (g_gpu_mean < 4000000ll) return 0;
         if (soc > 58 || bat > 36) return 0;
         int need = hi_rate
             ? (late >= 4 || (g_gpu_mean > (int64_t)g_game_period * 72 / 100))
@@ -299,13 +301,13 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     int64_t cool_ns = hi_rate ? (sonic ? 750000000ll : 3000000000ll) : 500000000ll;
     int need_over = (hi_rate && !sonic) ? 5 : 3;
     int gpu_pct = (hi_rate && sonic) ? 65 : 70;
-    int soc_lim = sonic ? 62 : 58, bat_lim = sonic ? 37 : 36;
+    int soc_lim = sonic ? 78 : 75, bat_lim = 40;
     int64_t cpu_w = w > pq ? w - pq : 0;
     int64_t worst = w - pace > g_frame_gpu ? w - pace : g_frame_gpu;
     over = worst > thresh ? over + 1 : 0;
     bool want_cpu = cpu_w > target * 75 / 100 || g_frame_gpu <= target * 70 / 100;
     bool want_gpu = g_frame_gpu > target * gpu_pct / 100;
-    if (H.increase && over >= need_over && now - last > cool_ns && g_soc_c < soc_lim && g_bat_c < bat_lim && (want_cpu || want_gpu)) {
+    if (H.increase && over >= need_over && now - last > cool_ns && g_soc_c > -100 && g_bat_c > -100 && g_soc_c < soc_lim && g_bat_c < bat_lim && (want_cpu || want_gpu)) {
         last = now; int r = H.increase(g_hint, want_cpu, want_gpu, "frame over its period");
         static int n; if (n++ < 5) LOG("[perf] ADPF load increase signalled (work %.1f ms, GPU %.1f ms, target %.1f ms)%s", w / 1e6, g_frame_gpu / 1e6, target / 1e6, r ? " refused" : "");
     }
@@ -398,12 +400,12 @@ void dm_perf_frame(double period) {
     static int thermal_lvl;
     int64_t hint_p = p;
     if (p < 12000000ll) {
-        if (g_soc_c >= 65 || g_bat_c >= 39) thermal_lvl = 2;
-        else if (thermal_lvl == 2 && g_soc_c > -100 && g_soc_c < 61 && g_bat_c < 37) thermal_lvl = 1;
-        else if (thermal_lvl == 0 && (g_soc_c >= 58 || g_bat_c >= 37)) thermal_lvl = 1;
-        else if (thermal_lvl == 1 && g_soc_c > -100 && g_soc_c < 54 && g_bat_c < 35) thermal_lvl = 0;
-        if (thermal_lvl == 2) hint_p = p * 132 / 100;
-        else if (thermal_lvl == 1) hint_p = p * 115 / 100;
+        if (g_soc_c >= 85 || g_bat_c >= 42) thermal_lvl = 2;
+        else if (thermal_lvl == 2 && g_soc_c > -100 && g_soc_c < 78 && g_bat_c < 40) thermal_lvl = 1;
+        else if (thermal_lvl == 0 && (g_soc_c >= 76 || g_bat_c >= 40)) thermal_lvl = 1;
+        else if (thermal_lvl == 1 && g_soc_c > -100 && g_soc_c < 70 && g_bat_c < 38) thermal_lvl = 0;
+        if (thermal_lvl == 2) hint_p = p * 120 / 100;
+        else if (thermal_lvl == 1) hint_p = p * 108 / 100;
     } else thermal_lvl = 0;
     if (hint_p != g_hint_target && H.update) { H.update(g_hint, hint_p); g_hint_target = hint_p; }
 }

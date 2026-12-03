@@ -1785,15 +1785,13 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_SVC_SPIN", "1", 0);
         setenv("DM_ADAPTIVE_FPS", "0", 0);
         setenv("DM_NVN_CPU_TEX2D_FIRST_USE", "1", 0);
-        setenv("DM_GPU_TURBO", "auto", 1);
+        setenv("DM_GPU_TURBO", "0", 0);
         setenv("DM_PIN_REPLAY", "perf", 0);
         setenv("DM_NVN_ASYNC", "1", 0);
         setenv("DM_SXS_FAST_SSSS", "1", 0);
         setenv("DM_SXS_FAST_AO", "1", 0);
         setenv("DM_VK_SWAP_IMAGES", "3", 0);
-        setenv("DM_VK_PQ_MAX", "1", 0);
-        setenv("DM_VK_PRESENT_MODE", "mailbox", 0);
-        setenv("DM_VK_MAX_INFLIGHT", "2", 0);
+        setenv("DM_VK_PQ_MAX", "2", 0);
     }
     { g_program_index = (int)(DM_GAME_PROGRAM_ID & 0xfffu);
       // FindClass from this native callback can use the system class loader, which
@@ -1817,12 +1815,12 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
       if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull) {
           if (g_program_index == 1) {
               // Sonic Generations: 15-worker-thread engine + 2-texture NVN swapchain.
-              // Keep short spin handoffs (8 us) and overlap CPU frame with async replay;
-              // replay pinning (perf cores) and thermal-guarded GPU turbo are set above for both programs.
-              setenv("DM_SVC_SPIN_US", "8", 0);
+              // Park immediately in block() (spin_us=0) while keeping G_lock()'s short spin,
+              // overlapping CPU frame with async replay cleanly.
+              setenv("DM_SVC_SPIN_US", "0", 0);
               setenv("DM_NVN_ACQ_REPLAYED", "0", 0);
           } else {
-              setenv("DM_SVC_SPIN_US", "6", 0);
+              setenv("DM_SVC_SPIN_US", "0", 0);
           }
       }
       // A standalone Program 1 APK and a companion bundled under program1/ both use the same host.

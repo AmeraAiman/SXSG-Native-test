@@ -904,7 +904,7 @@ void dm_game_fps_patch(int fps) {
     if (!game_code_apply_words(words, n, fps)) return;
     LOG("[fps] applied verified Sonic X Shadow %s 1.0.x game patch: %d fps%s", shadow ? "Shadow" : "Sonic", fps, requested == 0 ? " (stock reset)" : "");
     if (sonic && fps == 120 && !strcmp(main->build_id, "cf18321e388fe490cdf35e548c70716f")) {
-        LOG("[fps] sonic 120fps opt23 clean physics+camera+air/turn/brake+low-latency patches active");
+        LOG("[fps] sonic 120fps opt23b clean physics+camera+air/turn/brake+thermal/fifo patches active");
     }
 }
 
