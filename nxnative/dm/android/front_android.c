@@ -1792,6 +1792,8 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_SXS_FAST_AO", "1", 0);
         setenv("DM_VK_SWAP_IMAGES", "3", 0);
         setenv("DM_VK_PQ_MAX", "1", 0);
+        setenv("DM_VK_PRESENT_MODE", "mailbox", 0);
+        setenv("DM_VK_MAX_INFLIGHT", "2", 0);
     }
     { g_program_index = (int)(DM_GAME_PROGRAM_ID & 0xfffu);
       // FindClass from this native callback can use the system class loader, which
