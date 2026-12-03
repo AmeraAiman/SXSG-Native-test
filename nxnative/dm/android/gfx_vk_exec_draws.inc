@@ -159,7 +159,7 @@ static void texbind(const pkey *k) {
 }
 static void try_fast_load(int prim, int indexed, int var) {
     if (!g_fast_load || S.pass_open != 2 || !P_can_fast_load || g_bis_on || (dbg_draw() & 1)) return;
-    if (indexed || prim != 4 || g_draw_count != 3 || g_draw_first != 0) return;
+    if (indexed || g_draw_first != 0 || !((prim == 4 && g_draw_count == 3) || (prim == 5 && g_draw_count == 4))) return;
     if (S.rast_discard || var == 8 || S.sh[2] || !S.sh[0] || !S.sh[1]) return;
     if (!S.sh[0]->vs_fsq || S.sh[1]->fs_discard || S.sh[1]->depth_repl) return;
     if (S.poly.mode != 2 || S.poly.cull || S.ms.a2c || S.samples != 1 || P_ri.layerCount != 1 || S.ncol <= 0) return;
@@ -253,9 +253,9 @@ static int prepare_draw(int prim, int indexed) {
         uint64_t t1d = tick();
         int f_rd = g_pfast.raster_discard;
         for (int st = 0; st < 2; st++) if (S.sh[st] && !(st == 1 && f_rd)) {
-            uint64_t m0 = g_set_memo; int n0 = g_stn[st]; g_stn[st] = 0; g_coll_st = st;
+            g_stn[st] = 0; g_coll_st = st;
             sets[S.sh[st]->set] = stage_set(st, S.sh[st], dofs[S.sh[st]->set], NULL); fast_um[st] = g_num_um; fast_im[st] = g_num_im;
-            g_coll_st = -1; if (g_set_memo != m0) g_stn[st] = n0;
+            g_coll_st = -1;
         }
         have_sets = 1;
         uint64_t tdesc = tick() - t1d; g_vkst.ns_desc += tdesc; if (g_prof_on) g_prof_ns[5] += tdesc;
@@ -384,9 +384,9 @@ static int prepare_draw(int prim, int indexed) {
     } else {
         uint64_t t1d = tick();
         for (int st = 0; st < 3; st++) if (S.sh[st] && !(st == 1 && k.raster_discard)) {
-            uint64_t m0 = g_set_memo; int n0 = g_stn[st]; g_stn[st] = 0; g_coll_st = st;   // the images it is collected with (vk_watch); a memoized set keeps the last ones
+            g_stn[st] = 0; g_coll_st = st;   // the images it is collected with (vk_watch); memoized sets replay theirs too
             sets[S.sh[st]->set] = stage_set(st, S.sh[st], dofs[S.sh[st]->set], NULL); k.um[st] = g_num_um; k.im[st] = g_num_im;
-            g_coll_st = -1; if (g_set_memo != m0) g_stn[st] = n0; }
+            g_coll_st = -1; }
         if (g_order_check) {   // the order-only barrier before this draw (see g_order_keep): kept, or the pass ends here with it
             g_order_check = 0; vkshader_t *fs = k.raster_discard ? NULL : S.sh[1];
             if (g_pass_wmem || shader_wmem(S.sh[0]) || shader_wmem(fs) || shader_wmem(S.sh[2]) || order_feedback(3)) {

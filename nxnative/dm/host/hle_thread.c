@@ -110,7 +110,7 @@ static inline void cpu_relax(void) {
 #endif
 }
 static inline void G_lock(void) {
-    if (g_spin_on) for (int i = 0; i < 64; i++) { if (!pthread_mutex_trylock(&G)) return; for (int k = 0; k < 16; k++) cpu_relax(); }
+    if (g_spin_on) for (int i = 0; i < 16; i++) { if (!pthread_mutex_trylock(&G)) return; for (int k = 0; k < 4; k++) cpu_relax(); }
     pthread_mutex_lock(&G);
 }
 #define MAX_H 4096

@@ -42,8 +42,12 @@ static uint32_t g_draw_count, g_draw_first;
 static int g_fast_load = 1;
 // Lower-left mode then stores the window image bottom-up (GL's rows), so the present flips it as nvn_mtl.m does (Celeste's MonoGame keeps NVN's default lower-left origin)
 int vk_window_bottom_up(void) { return g_lower_left && g_flipy; }
+static uint16_t g_ssbo_nonzero[6];
+static int g_persist_desc = 1;
+static void persist_sync(void);
 static void state_reset(void) {
     memset(&S, 0, sizeof S);
+    memset(g_ssbo_nonzero, 0, sizeof g_ssbo_nonzero);
     S.dnear = 0; S.dfar = 1;
     S.chmask.mask = 0xffffffffu;
     S.color.logic_op = 3;
@@ -63,6 +67,12 @@ static int g_tracing;   // the draw being recorded is the one the bisection foun
 // replay counters, printed by gfx_vk_present.c every 600 presents (draws done and skipped by reason, passes, clears folded into load ops, dispatches)
 struct { uint64_t draws, skip_prog, skip_rt, skip_pipe, passes, folded, dispatches, pipes_built, rt_kept, ns_exec, ns_desc, ns_pipe, max_pass_draws; } g_vkst; static uint64_t g_pass_draws;   // ns_*: time in the replay, its descriptor sets, its pipeline keys and lookups
 static inline uint64_t tnow(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static inline uint64_t fnv(uint64_t h, const void *p, size_t n) {
+    const uint8_t *b = p; size_t i = 0;
+    for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, b + i, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
+    for (; i < n; i++) { h ^= b[i]; h *= 0x100000001b3ull; }
+    return h;
+}
 // The per-draw timers (about 10 a draw, ~3,000 draws a frame): the arm64 counter register read directly, a few ns against clock_gettime's ~20-40, in ns
 static inline uint64_t tick(void) {
 #if defined(__aarch64__)
@@ -187,4 +197,5 @@ static void x_read(void) { cpu_ready_config(); const char *c = getenv("DM_VK_CB_
     g_x_nskipvs = 0; for (const char *q = getenv("DM_VK_X_SKIPVS"); q && *q && g_x_nskipvs < 8;) { char *n; uint64_t v = strtoull(q, &n, 16); if (n == q) break; if (v) g_x_skipvs[g_x_nskipvs++] = v; q = *n ? n + 1 : n;  }
     g_x_nskipfs = 0; for (const char *q = getenv("DM_VK_X_SKIPFS"); q && *q && g_x_nskipfs < 16;) { char *n; uint64_t v = strtoull(q, &n, 16); if (n == q) break; if (v) g_x_skipfs[g_x_nskipfs++] = v; q = *n ? n + 1 : n; }
     g_x_cutfs = (e = getenv("DM_VK_X_CUTFS")) ? strtoull(e, NULL, 16) : 0;
-    g_fast_load = !((e = getenv("DM_VK_FAST_LOAD")) && !atoi(e)); }
+    g_fast_load = !((e = getenv("DM_VK_FAST_LOAD")) && !atoi(e));
+    g_persist_desc = !((e = getenv("DM_VK_PERSIST_DESC")) && !atoi(e)); }

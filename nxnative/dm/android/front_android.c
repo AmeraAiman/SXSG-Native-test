@@ -1827,11 +1827,11 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         long max_mhz = sxsg_cpu_max_mhz();
         int low_clock = max_mhz > 0 && max_mhz < 2600;
         setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);
+        setenv("DM_VK_LRZ_TOUCH", "0", 0);
         setenv("DM_VK_SETSPLIT", "1", 0);
         setenv("DM_VK_CB_DRAWS", low_clock ? "128" : "0", 0);
         setenv("DM_VK_FDZ", "0", 0);
         setenv("DM_VK_BC_DRAW", "2", 0);
-        setenv("DM_SVC_SPIN", "1", 0);
         setenv("DM_ADAPTIVE_FPS", "0", 0);
         setenv("DM_NVN_CPU_TEX2D_FIRST_USE", "1", 0);
         setenv("DM_GPU_TURBO", "0", 0);
@@ -1866,13 +1866,23 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
           int low_clock = max_mhz > 0 && max_mhz < 2600;
           if (g_program_index == 1) {
               // Sonic Generations: 15-worker-thread engine + 2-texture NVN swapchain.
-              // Short spin handoff (16 us on >=2600 MHz SoCs, 4 us on slower SoCs) avoids futex stalls
-              // across Hedgehog Engine job barriers while limiting contention/heat on mid-range SoCs.
-              setenv("DM_SVC_SPIN_US", low_clock ? "4" : "16", 0);
+              // Short spin handoff on flagship SoCs avoids futex stalls without overheating; mid/low SoCs sleep at once.
+              setenv("DM_SVC_SPIN", low_clock ? "0" : "1", 0);
+              setenv("DM_SVC_SPIN_US", low_clock ? "0" : "8", 0);
           } else {
+              // Shadow Generations: 30 worker threads — disable SVC busy-spin and map thread QoS by priority to cut CPU heat.
+              setenv("DM_SVC_SPIN", "0", 0);
               setenv("DM_SVC_SPIN_US", "0", 0);
+              setenv("DM_QOS_MAP", "1", 0);
           }
-          LOG("SXSG CPU max %ld MHz (%s): spin=%s cb_draws=%s pq_max=%s", max_mhz, low_clock ? "mid/low" : "flagship", getenv("DM_SVC_SPIN_US") ? getenv("DM_SVC_SPIN_US") : "0", getenv("DM_VK_CB_DRAWS") ? getenv("DM_VK_CB_DRAWS") : "128", getenv("DM_VK_PQ_MAX") ? getenv("DM_VK_PQ_MAX") : "4");
+          LOG("SXSG CPU max %ld MHz (%s): spin=%s/%s qos_map=%s lrz=%s cb_draws=%s pq_max=%s",
+              max_mhz, low_clock ? "mid/low" : "flagship",
+              getenv("DM_SVC_SPIN") ? getenv("DM_SVC_SPIN") : "1",
+              getenv("DM_SVC_SPIN_US") ? getenv("DM_SVC_SPIN_US") : "0",
+              getenv("DM_QOS_MAP") ? getenv("DM_QOS_MAP") : "0",
+              getenv("DM_VK_LRZ_TOUCH") ? getenv("DM_VK_LRZ_TOUCH") : "1",
+              getenv("DM_VK_CB_DRAWS") ? getenv("DM_VK_CB_DRAWS") : "128",
+              getenv("DM_VK_PQ_MAX") ? getenv("DM_VK_PQ_MAX") : "4");
       }
       // A standalone Program 1 APK and a companion bundled under program1/ both use the same host.
       char id[32]; snprintf(id, sizeof id, "%016llx", (unsigned long long)((DM_GAME_PROGRAM_ID & ~0xfffull) | (unsigned)g_program_index)); setenv("DM_PROGRAM_ID", id, 1);

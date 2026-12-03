@@ -543,6 +543,7 @@ void vk_tex_sweep(void) {
     pthread_mutex_unlock(&g_img_mu);
     free(v);
     static uint64_t total; total += idle + lru;
+    if (idle || lru) __atomic_fetch_add(&g_pkg_rel_gen, 1, __ATOMIC_RELEASE);
     if (cold_ev) VKLOG("images: evicted %llu cold packaged textures (%.1f MB freed; %llu live, %.0f MB left)", (unsigned long long)cold_ev, cold_bytes / 1048576.0, (unsigned long long)live_n, live_bytes / 1048576.0);
     if (g_tex_frame % 3000 == 0) VKLOG("images: %llu live, %.0f MB of textures, %llu evicted so far (a newer texture over their memory)", (unsigned long long)live_n, live_bytes / 1048576.0, (unsigned long long)live_evicted);
     if ((idle || lru) && (g_tex_frame % 3000 == 0 || lru)) VKLOG("packaged textures: %llu not drawn for %d presents and %llu least recently drawn released their write protection (%llu pages; %llu so far); %d protected runs",
@@ -681,10 +682,12 @@ int mtl_tex_gpu_owned(uint64_t serial) { (void)serial; return 0; }
 typedef struct vview { VkImageView v; VkImageViewType type; VkFormat fmt; uint32_t lv0, nlv, ly0, nly; VkComponentMapping swz; VkImageAspectFlags aspect; int attach; VkImageUsageFlags usage; struct vview *next; } vview;   // attach: an attachment view (its usage differs from a sampling view's)
 static nvn_hmap g_views = {.klen = sizeof(vkimg_t *)};   // vkimg_t* → vview list
 static pthread_mutex_t g_view_mu = PTHREAD_MUTEX_INITIALIZER;
-extern uint64_t g_tex_gen;
+extern uint64_t g_tex_gen, g_view_drop_gen;
 static void vk_tex_view_drop_all(vkimg_t *im) {
     pthread_mutex_lock(&g_view_mu);
-    vview *v = nvn_hm_get(&g_views, &im); g_tex_gen++;
+    vview *v = nvn_hm_get(&g_views, &im);
+    __atomic_fetch_add(&g_tex_gen, 1, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&g_view_drop_gen, 1, __ATOMIC_RELEASE);
     while (v) { vview *n = v->next; vk_defer_free_view(v->v); free(v); v = n; }
     if (im->full) { vk_defer_free_view(im->full); im->full = VK_NULL_HANDLE; }
     nvn_hm_del(&g_views, &im);
@@ -843,7 +846,9 @@ enum { TREG_OLD = 3 };
 typedef struct { tex_t t; view_t v; uint8_t ok, has_v; uint64_t seq; } treg_ver;
 typedef struct { treg_ver cur; treg_ver *old; } treg_t;   // old: TREG_OLD earlier versions, newest first (allocated at the first rewrite)
 static treg_t *g_treg; static int g_ntreg;
-uint64_t g_tex_gen = 1;   // changes whenever a texture ID is registered again or views go (gfx_vk_exec.c's per-submission view cache)
+uint64_t g_tex_gen = 1;   // changes whenever a texture ID is registered again or views go (gfx_vk_exec.c's view cache)
+uint64_t g_view_drop_gen = 1;   // changes only when views/images are destroyed (persistent descriptor pool rotation)
+uint64_t g_pkg_rel_gen = 1;     // changes when vk_tex_sweep releases write protection on packaged textures
 uint64_t g_samp_gen = 1;  // changes whenever a sampler ID is registered with other parameters (gfx_vk_exec.c samp_cached and the descriptor set memo)
 static samp_par *g_sreg; static uint8_t *g_sreg_ok; static VkSampler *g_samp; static VkSampler *g_samp_unclamped; static int g_nsreg;
 // Samplers as a bind saw them. Super Mario Odyssey hands out sampler IDs from a cache of slots and registers a slot again with other parameters while a command
@@ -864,7 +869,8 @@ void mtl_reg_tex(int tid, const tex_t *t, const view_t *v) {
     uint64_t seq = nvn_jobs_queued();
     pthread_mutex_lock(&g_rmu);
     if (tid >= g_ntreg) { int n = tid + 1024; g_treg = realloc(g_treg, n * sizeof *g_treg); memset(g_treg + g_ntreg, 0, (n - g_ntreg) * sizeof *g_treg); g_ntreg = n; }
-    g_tex_gen++; treg_t *r = &g_treg[tid];
+    __atomic_fetch_add(&g_tex_gen, 1, __ATOMIC_RELEASE);
+    treg_t *r = &g_treg[tid];
     if (r->cur.ok && seq) {   // keep the one replaced for the jobs queued before this registration
         if (!r->old) r->old = calloc(TREG_OLD, sizeof *r->old);
         if (r->old) { memmove(r->old + 1, r->old, sizeof *r->old * (TREG_OLD - 1)); r->old[0] = r->cur; }

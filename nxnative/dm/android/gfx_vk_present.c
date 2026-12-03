@@ -168,7 +168,7 @@ static int rot_setup(void) {
 }
 static struct {
     VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkDescriptorPool pool;
-    VkDescriptorSet set[8]; VkSampler samp; VkPipeline pipe; VkFormat pfmt;
+    VkDescriptorSet set[8]; VkSampler samp; VkPipeline pipe[3]; VkFormat pfmt;
 } g_cas;
 static int cas_enabled(void) {
     const char *e = getenv("DM_VK_CAS");
@@ -200,15 +200,18 @@ static int cas_setup(void) {
         if (r) { VKRED_ONCE(113, "present CAS: descriptor/sampler init failed (%d); falling back to blit", r); return 0; }
     }
     if (g_cas.pfmt != g_sfmt) {
-        if (g_cas.pipe) { vkDestroyPipeline(V.dev, g_cas.pipe, NULL); g_cas.pipe = VK_NULL_HANDLE; }
+        for (int m = 0; m < 3; m++) if (g_cas.pipe[m]) { vkDestroyPipeline(V.dev, g_cas.pipe[m], NULL); g_cas.pipe[m] = VK_NULL_HANDLE; }
         VkShaderModule vm = VK_NULL_HANDLE, fm = VK_NULL_HANDLE;
         VkShaderModuleCreateInfo vc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof cas_vert_spv, cas_vert_spv};
         VkShaderModuleCreateInfo fc = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, sizeof cas_frag_spv, cas_frag_spv};
         VkResult r = vkCreateShaderModule(V.dev, &vc, NULL, &vm);
         if (!r) r = vkCreateShaderModule(V.dev, &fc, NULL, &fm);
+        int32_t spec_val = 0;
+        VkSpecializationMapEntry spec_ent = {0, 0, sizeof spec_val};
+        VkSpecializationInfo spec = {1, &spec_ent, sizeof spec_val, &spec_val};
         VkPipelineShaderStageCreateInfo ss[2] = {
             {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, vm, "main", NULL},
-            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fm, "main", NULL}
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fm, "main", &spec}
         };
         VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, NULL, 0, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, 0};
@@ -221,11 +224,17 @@ static int cas_setup(void) {
         VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
         VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, 1, &g_sfmt};
         VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rci, 0, 2, ss, &vi, &ia, NULL, &vs, &rs, &ms, NULL, &cbs, &dy, g_cas.layout, VK_NULL_HANDLE};
-        if (!r) r = vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &g_cas.pipe);
+        for (int m = 0; m < 3 && !r; m++) {
+            spec_val = m;
+            r = vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &g_cas.pipe[m]);
+        }
         vk_pipeline_cache_changed();
         if (vm) vkDestroyShaderModule(V.dev, vm, NULL);
         if (fm) vkDestroyShaderModule(V.dev, fm, NULL);
-        if (r) { g_cas.pipe = VK_NULL_HANDLE; VKRED_ONCE(114, "present CAS: pipeline for format %d failed (%d); falling back to blit", g_sfmt, r); return 0; }
+        if (r) {
+            for (int m = 0; m < 3; m++) if (g_cas.pipe[m]) { vkDestroyPipeline(V.dev, g_cas.pipe[m], NULL); g_cas.pipe[m] = VK_NULL_HANDLE; }
+            VKRED_ONCE(114, "present CAS: pipeline for format %d failed (%d); falling back to blit", g_sfmt, r); return 0;
+        }
         g_cas.pfmt = g_sfmt;
     }
     return 1;
@@ -1091,8 +1100,12 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
         VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, out_view, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED,
                                         borders ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, {.color = {{0, 0, 0, 1}}}};
         VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, out_ext}, 1, 0, 1, &ca, NULL, NULL};
+        float sharp = cas_sharp();
+        int fsr_idx = sharp <= 0.0f ? 0 : (cw < dw || ch < dh) ? 2 : 1;
+        float fsr_mode = (float)fsr_idx;
+        float rot_flag = direct_rot ? (g_pre == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? 1.0f : -1.0f) : 0.0f;
         vkCmdBeginRendering(cb, &ri);
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_cas.pipe);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_cas.pipe[fsr_idx]);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_cas.layout, 0, 1, &g_cas.set[k], 0, NULL);
         VkViewport cvp = {0, 0, (float)out_ext.width, (float)out_ext.height, 0, 1};
         VkRect2D csc = {{0, 0}, out_ext};
@@ -1101,9 +1114,6 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
         float u0 = cx / iw, u1 = (cx + cw) / iw;
         float v0 = vk_window_bottom_up() ? (cy + ch) / ih : cy / ih;
         float v1 = vk_window_bottom_up() ? cy / ih : (cy + ch) / ih;
-        float sharp = cas_sharp();
-        float fsr_mode = sharp <= 0.0f ? 0.0f : (cw < dw || ch < dh) ? 2.0f : 1.0f;
-        float rot_flag = direct_rot ? (g_pre == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? 1.0f : -1.0f) : 0.0f;
         float pc[20] = {
             (float)dx / g_sext.width * 2.0f - 1.0f, (float)dy / g_sext.height * 2.0f - 1.0f,
             (float)(dx + dw) / g_sext.width * 2.0f - 1.0f, (float)(dy + dh) / g_sext.height * 2.0f - 1.0f,

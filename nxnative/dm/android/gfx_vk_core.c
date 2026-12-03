@@ -1433,27 +1433,31 @@ void vk_dsl_register(VkDescriptorSetLayout l, const VkDescriptorSetLayoutBinding
     __atomic_fetch_add(&g_dsl_gen, 1, __ATOMIC_RELEASE);
     free(old);   // (a non-dispatchable handle may be the same value for two identical layouts: the counts are the same, the older array goes)
 }
-VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
-    vksub_t *s = cur();
+static const uint32_t *dsl_need_lookup(VkDescriptorSetLayout l) {
     static struct { uint64_t gen; VkDescriptorSetLayout l; uint32_t need[9]; uint8_t has; } dcache[256];
     unsigned dk = (unsigned)((((uintptr_t)l >> 4) ^ ((uintptr_t)l >> 12)) & 255u);
     uint64_t dg = __atomic_load_n(&g_dsl_gen, __ATOMIC_ACQUIRE);
-    const uint32_t *need = NULL;
-    if (dcache[dk].gen == dg && dcache[dk].l == l) {
-        need = dcache[dk].has ? dcache[dk].need : NULL;
-    } else {
-        pthread_mutex_lock(&g_dsl_mu); need = nvn_hm_get(&g_dsl_need, &l); pthread_mutex_unlock(&g_dsl_mu);
-        dcache[dk].l = l; dcache[dk].has = need != NULL;
-        if (need) memcpy(dcache[dk].need, need, sizeof dcache[dk].need);
-        dcache[dk].gen = dg;
-    }
+    if (dcache[dk].gen == dg && dcache[dk].l == l) return dcache[dk].has ? dcache[dk].need : NULL;
+    pthread_mutex_lock(&g_dsl_mu); const uint32_t *need = nvn_hm_get(&g_dsl_need, &l); pthread_mutex_unlock(&g_dsl_mu);
+    dcache[dk].l = l; dcache[dk].has = need != NULL;
+    if (need) memcpy(dcache[dk].need, need, sizeof dcache[dk].need);
+    dcache[dk].gen = dg;
+    return need;
+}
+static VkDescriptorPool create_descriptor_pool(uint32_t max_sets, const uint32_t cap[9]) {
+    VkDescriptorPoolSize sz[9]; uint32_t nz = 0;
+    for (int t = 0; t < 9; t++) if (cap[t]) sz[nz++] = (VkDescriptorPoolSize){(VkDescriptorType)t, cap[t]};
+    VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, max_sets, nz, sz};
+    VkDescriptorPool p; VKCHK(vkCreateDescriptorPool(V.dev, &pi, NULL, &p));
+    return p;
+}
+VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
+    vksub_t *s = cur();
+    const uint32_t *need = dsl_need_lookup(l);
     for (;;) {
         if (s->dp_cur == s->ndp) {
-            VkDescriptorPoolSize sz[9]; uint32_t nz = 0;
-            for (int t = 0; t < 9; t++) if (DP_CAP[t]) sz[nz++] = (VkDescriptorPoolSize){(VkDescriptorType)t, DP_CAP[t]};
-            VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, DP_SETS, nz, sz};
             if (s->ndp == s->capdp) { s->capdp = s->capdp ? 2 * s->capdp : 4; s->dp = realloc(s->dp, s->capdp * sizeof *s->dp); }
-            VKCHK(vkCreateDescriptorPool(V.dev, &pi, NULL, &s->dp[s->ndp++]));
+            s->dp[s->ndp++] = create_descriptor_pool(DP_SETS, DP_CAP);
         }
         if (s->dp_cur != s->dp_counted) { memset(s->dp_used, 0, sizeof s->dp_used); s->dp_sets = 0; s->dp_counted = s->dp_cur; }
         int fits = s->dp_sets < DP_SETS;
@@ -1465,6 +1469,62 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
         if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) die("[vk] vkAllocateDescriptorSets: %d", r);
         s->dp_cur++;
     }
+}
+enum { N_PPOOL = 4, P_DP_SETS = 8192 };
+static const uint32_t P_DP_CAP[9] = {
+    [VK_DESCRIPTOR_TYPE_SAMPLER] = 2048,
+    [VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER] = 65536,
+    [VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE] = 2048,
+    [VK_DESCRIPTOR_TYPE_STORAGE_IMAGE] = 4096,
+    [VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER] = 4096,
+    [VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER] = 2048,
+    [VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER] = 32768,
+    [VK_DESCRIPTOR_TYPE_STORAGE_BUFFER] = 8192,
+    [VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC] = 16384,
+};
+static struct { VkDescriptorPool pool; uint32_t used[9], sets; uint64_t last_fence; } g_pp[N_PPOOL];
+static int g_pp_cur, g_pp_touched_sub;
+static uint64_t g_pp_gen = 1;
+uint64_t vk_persist_pool_gen(void) { return g_pp_gen; }
+void vk_persist_pool_mark_used(void) { g_pp_touched_sub = 1; }
+int vk_persist_pool_rotate(void) {
+    if (g_pp_touched_sub) {
+        g_pp[g_pp_cur].last_fence = g_fence + 1;
+        g_pp_touched_sub = 0;
+    }
+    int next = (g_pp_cur + 1) % N_PPOOL;
+    if (g_pp[next].last_fence > g_fence) return 0;   // still referenced by the currently open submission; caller falls back per-sub
+    if (g_pp[next].pool && g_pp[next].last_fence) {
+        mtl_wait(g_pp[next].last_fence, ~0ull);
+        VKCHK(vkResetDescriptorPool(V.dev, g_pp[next].pool, 0));
+    }
+    memset(g_pp[next].used, 0, sizeof g_pp[next].used);
+    g_pp[next].sets = 0;
+    g_pp[next].last_fence = 0;
+    g_pp_cur = next;
+    g_pp_gen++;
+    return 1;
+}
+VkDescriptorSet vk_alloc_persist_set(VkDescriptorSetLayout l) {
+    const uint32_t *need = dsl_need_lookup(l);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (!g_pp[g_pp_cur].pool) g_pp[g_pp_cur].pool = create_descriptor_pool(P_DP_SETS, P_DP_CAP);
+        int fits = g_pp[g_pp_cur].sets < P_DP_SETS;
+        if (need) for (int t = 0; t < 9 && fits; t++) if (need[t] && g_pp[g_pp_cur].used[t] + need[t] > P_DP_CAP[t]) fits = 0;
+        if (fits) {
+            VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_pp[g_pp_cur].pool, 1, &l};
+            VkDescriptorSet set; VkResult r = vkAllocateDescriptorSets(V.dev, &ai, &set);
+            if (r == VK_SUCCESS) {
+                g_pp[g_pp_cur].sets++;
+                if (need) for (int t = 0; t < 9; t++) g_pp[g_pp_cur].used[t] += need[t];
+                vk_persist_pool_mark_used();
+                return set;
+            }
+            if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) die("[vk] vkAllocateDescriptorSets (persist): %d", r);
+        }
+        if (!vk_persist_pool_rotate()) return VK_NULL_HANDLE;
+    }
+    return VK_NULL_HANDLE;
 }
 
 // ---------------- submissions: begin, CPU-visible effects, commit ----------------
@@ -1534,6 +1594,18 @@ void vk_img_barrier_all(VkCommandBuffer cb) {
     VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b, 0, NULL, 0, NULL);
     tl_bar_cb = cb; tl_bar_state = 1;
+}
+void vk_img_barrier_lrz(VkCommandBuffer cb, int write) {
+    if (!narrow_bar_on()) { vk_img_barrier_all(cb); return; }
+    VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
+        VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        (write ? (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
+               : (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)) |
+        VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT};
+    VkPipelineStageFlags dst = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    if (write) dst |= VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, dst, 0, 1, &b, 0, NULL, 0, NULL);
+    tl_bar_cb = cb; tl_bar_state = 0;
 }
 void vk_img_barrier_dedup(VkCommandBuffer cb) {
     if (cb == tl_bar_cb && tl_bar_state == 1) return;
@@ -1895,6 +1967,7 @@ uint64_t mtl_sub_commit(void) {
     struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0); pthread_mutex_lock(&g_vk_queue_mu); VkResult r = vkQueueSubmit(V.q, 1, &si, fe); pthread_mutex_unlock(&g_vk_queue_mu); clock_gettime(CLOCK_MONOTONIC, &t1); g_ns_submit += (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000000000ll + (t1.tv_nsec - t0.tv_nsec));
     if (r) { void vk_crumbs_report(void); vk_crumbs_report(); die("[vk] vkQueueSubmit: %d (device lost?)", r); }
     s->fence = f;
+    if (g_pp_touched_sub) { g_pp[g_pp_cur].last_fence = f; g_pp_touched_sub = 0; }
     cpend *c = calloc(1, sizeof *c); c->fence = f; c->frame = __atomic_load_n(&g_cur_frame, __ATOMIC_RELAXED); c->n = s->npost; c->rslot = g_cur; c->slot = s->no_ts ? -1 : g_cur; s->no_ts = 0;
     c->npass = g_npass[g_cur]; memcpy(c->pmeta, g_pmeta[g_cur], sizeof(pass_meta) * (size_t)c->npass);
     if (s->npost) { c->ops = malloc(s->npost * sizeof *c->ops); memcpy(c->ops, s->post, s->npost * sizeof *c->ops); }

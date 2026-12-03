@@ -119,8 +119,10 @@ static VkSampler samp_for(int st, const dmsv_bind *b, uint64_t texh, int nearest
 }
 // texture views by ID within a submission: a draw's texture arrays (32 slots) looked every slot up again, each through the registry's and the view table's
 // locks (NEO: about 2 ms a frame). An entry holds while no texture ID is registered again and no view is dropped (g_tex_gen)
+extern uint64_t g_tex_gen;
+uint64_t nvn_dirty_now(void);
 enum { TVC = 8192 };
-static struct { uint64_t epoch, gen; int tid, dim, arr, num, sc; uint8_t unclamped; VkImageView v; vkimg_t *im; } g_tvc[TVC];
+static struct { uint64_t epoch, gen, vdrop, dirty, pkg_rel; int tid, dim, arr, num, sc; uint8_t unclamped, persist; VkImageView v; vkimg_t *im; } g_tvc[TVC];
 // what a view's texels are, as gfx_vk_shader.c's integer-texel variants need it: 0 float, 1 uint (unsigned integer formats, a stencil), 2 int
 static int view_num(const tex_t *t, const view_t *v) {
     const vkfmt_t *f = vk_fmt(v && v->set_format ? v->format : t->d.format); if (!f) return 0;
@@ -137,23 +139,42 @@ static int img_fmt_cls(uint8_t f) {
     return 0;
 }
 static uint64_t g_num_um, g_num_im;   // stage_set: the sampled bindings of the stage being built that got uint / int views (bit = binding index)
-extern uint64_t g_tex_gen;
-static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImageInfo *ii, int storage) {   // the view's view_num
+static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImageInfo *ii, int storage, vkimg_t **im_out, int *pkind_out) {   // the view's view_num
     int tid = (int)(h & 0xfffff); const view_t *v = NULL; const tex_t *t = NULL;
     ii->imageLayout = VK_IMAGE_LAYOUT_GENERAL; ii->sampler = VK_NULL_HANDLE; ii->imageView = VK_NULL_HANDLE;
+    if (im_out) *im_out = NULL;
+    if (pkind_out) *pkind_out = 0;
     int sc = storage ? img_fmt_cls(b->fmt) : 0;   // FINAL FANTASY TACTICS' UI composite declares its window image r32ui over an RGBA8 texture: the view is in the shader's class
     int unclamped = (b->dim == 2 || b->dim == 3);   // 3D textures, cubemaps, cubemap arrays keep full mip range
     unsigned ck = ((unsigned)tid * 2654435761u ^ (unsigned)b->dim * 97u ^ (unsigned)(b->flags & 1) ^ (unsigned)sc * 0x9E37u) & (TVC - 1);
     int logfs = g_x_logfs && S.sh[1] && S.sh[1]->key == g_x_logfs && st == 1; static int nlogfs; if (logfs && nlogfs >= 60) logfs = 0;
-    if (tid && g_var_now != 3 && !g_tracing && !logfs && g_tvc[ck].epoch == g_set_epoch && g_tvc[ck].gen == g_tex_gen && g_tvc[ck].tid == tid && g_tvc[ck].dim == b->dim && g_tvc[ck].arr == (b->flags & 1) && g_tvc[ck].sc == sc) {
-        ii->imageView = g_tvc[ck].v; if (g_tvc[ck].im) g_tvc[ck].im->last_use = mtl_last_fence() + 1; vk_texdump_note(g_tvc[ck].im);
+    uint64_t gtex = __atomic_load_n(&g_tex_gen, __ATOMIC_ACQUIRE);
+    uint64_t vdrop = __atomic_load_n(&g_view_drop_gen, __ATOMIC_ACQUIRE);
+    uint64_t prel = __atomic_load_n(&g_pkg_rel_gen, __ATOMIC_ACQUIRE);
+    uint64_t dnow = nvn_dirty_now();
+    int tvc_ok = g_tvc[ck].gen == gtex && g_tvc[ck].tid == tid && g_tvc[ck].dim == b->dim && g_tvc[ck].arr == (b->flags & 1) && g_tvc[ck].sc == sc &&
+        (g_tvc[ck].epoch == g_set_epoch ||
+         (g_persist_desc && g_tvc[ck].persist && g_tvc[ck].vdrop == vdrop &&
+          (g_tvc[ck].persist == 1 || (g_tvc[ck].dirty == dnow && g_tvc[ck].pkg_rel == prel))));
+    if (tid && g_var_now != 3 && !g_tracing && !logfs && tvc_ok) {
+        vkimg_t *im = g_tvc[ck].im;
+        ii->imageView = g_tvc[ck].v;
+        if (im) {
+            im->used = g_tex_frame; im->last_use = mtl_last_fence() + 1;
+            if (im->packaged) im->pkg_used = g_tex_frame;
+            if (storage) im->gpu_w = 1;
+            vk_watch(im, "sampled");
+        }
+        vk_texdump_note(im);
+        if (im_out) *im_out = im;
+        if (pkind_out) *pkind_out = g_tvc[ck].persist;
         if (!storage) {
-            int u = unclamped || g_tvc[ck].unclamped || (g_tvc[ck].im && g_tvc[ck].im->wseq != 0);
+            int u = unclamped || g_tvc[ck].unclamped || (im && im->wseq != 0);
             ii->sampler = samp_for(st, b, h, g_tvc[ck].num != 0, u);
         }
         return g_tvc[ck].num;
     }
-    int num = 0, u = unclamped;
+    int num = 0, u = unclamped, pk = 0; vkimg_t *im = NULL;
     if (tid && g_var_now != 3 && vk_tex_by_id(tid, &v, &t) && t) {
         // a storage image the shader declares as integers over a float or unorm texture of the same texel size: a view of the same image in that class, so the shader
         // reads the texels' bits (FINAL FANTASY TACTICS' UI composite loads its RGBA8 window as r32ui; through a float view its blend came out yellow and white). Integer
@@ -161,7 +182,7 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         extern __thread VkFormat vk_view_fmt;
         VkFormat vf = 0; const vkfmt_t *tf = sc && !view_num(t, v) ? vk_fmt(v && v->set_format ? v->format : t->d.format) : NULL;
         if (tf && !tf->compressed && !tf->dec && !tf->depth && !tf->stencil) vf = vk_int_fmt(tf->bpb, sc == 2);
-        vkimg_t *im = NULL; ii->imageView = vf ? vk_tex_view_as(t, v, b->dim, b->flags & 1, 0, &im, vf) : vk_tex_view(t, v, b->dim, b->flags & 1, 0, &im); if (storage && im) im->gpu_w = 1;
+        ii->imageView = vf ? vk_tex_view_as(t, v, b->dim, b->flags & 1, 0, &im, vf) : vk_tex_view(t, v, b->dim, b->flags & 1, 0, &im); if (storage && im) im->gpu_w = 1;
         if (vf && ii->imageView && vk_view_fmt == vf) { static int once; if (!once++) VKLOG("storage image: nvn format %#x viewed as vk %d for a %s image binding", t->d.format, vf, sc == 1 ? "uint" : "int"); }
         // DM_VK_BIND_DUMP=<pixel shader key hex>:<binding>: write the storage of the texture that binding really resolved to (slots alone are polluted by stale
         // entries from earlier draws and say nothing about which binding reads which); deswizzle it offline with the dimensions in the line
@@ -186,17 +207,27 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         if (g_tracing || logfs) VKLOG("  %stexture binding %d handle %#llx id %d: %ux%u nvn format %#x target %d serial %llu pool %p+%#llx size %#llx (mem %p, flags %#x, pool flags %#x, packaged layout %d) → image %p (%ux%u fmt %d layers %u levels %u, gpu-written %d) view %p", logfs ? "logfs " : "", b->binding, (unsigned long long)h, tid, t->d.width, t->d.height, t->d.format, t->d.target,
                              (unsigned long long)t->serial, (const void *)t->pool, (unsigned long long)t->off, (unsigned long long)t->L.size, (const void *)t->mem, (unsigned)t->d.flags, t->pool ? (unsigned)t->pool->flags : 0u, (int)t->has_layout, (void *)im, im ? im->w : 0, im ? im->h : 0, im ? im->fmt : 0, im ? im->layers : 0, im ? im->levels : 0, im ? (int)im->gpu_w : -1, (void *)ii->imageView);
         if (im) {
-            im->last_use = mtl_last_fence() + 1;
+            im->used = g_tex_frame; im->last_use = mtl_last_fence() + 1;
+            if (im->packaged) im->pkg_used = g_tex_frame;
             u |= (im->wseq != 0) || im->vtype == VK_IMAGE_VIEW_TYPE_CUBE || im->vtype == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY || im->vtype == VK_IMAGE_VIEW_TYPE_3D;
         }
-        if (ii->imageView) num = view_num(t, v);
-        if (ii->imageView) { g_tvc[ck].epoch = g_set_epoch; g_tvc[ck].gen = g_tex_gen; g_tvc[ck].tid = tid; g_tvc[ck].dim = b->dim; g_tvc[ck].arr = b->flags & 1; g_tvc[ck].v = ii->imageView; g_tvc[ck].im = im; g_tvc[ck].num = num; g_tvc[ck].sc = sc; g_tvc[ck].unclamped = (uint8_t)u; }
+        if (ii->imageView) {
+            num = view_num(t, v);
+            if (im && !im->lin_mem && !im->novl && !im->pkg_sparse && !(im->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE)))
+                pk = im->packaged ? 2 : 1;
+            g_tvc[ck].epoch = g_set_epoch; g_tvc[ck].gen = gtex; g_tvc[ck].vdrop = vdrop; g_tvc[ck].dirty = dnow; g_tvc[ck].pkg_rel = prel;
+            g_tvc[ck].tid = tid; g_tvc[ck].dim = b->dim; g_tvc[ck].arr = b->flags & 1; g_tvc[ck].v = ii->imageView; g_tvc[ck].im = im;
+            g_tvc[ck].num = num; g_tvc[ck].sc = sc; g_tvc[ck].unclamped = (uint8_t)u; g_tvc[ck].persist = (uint8_t)pk;
+        }
     }
     if (!ii->imageView) {
         if (g_tracing) VKLOG("  texture binding %d handle %#llx id %d: no texture (%s) → a dummy view", b->binding, (unsigned long long)h, tid, !tid ? "ID 0" : g_var_now == 3 ? "variant 3" : !t ? "the ID is not registered" : "no view");
         const vkfmt_t *f = t ? vk_fmt(t->d.format) : NULL;
         ii->imageView = vk_dummy_view(b->dim == 0xff ? 1 : b->dim, b->flags & 1, (b->flags & 2) != 0, storage, f && f->is_int); num = f && f->is_int ? (f->is_sint ? 2 : 1) : 0;
+        if (!tid && g_var_now != 3) pk = 1;
     }
+    if (im_out) *im_out = im;
+    if (pkind_out) *pkind_out = pk;
     if (!storage) ii->sampler = samp_for(st, b, h, num != 0, u);
     return num;
 }
@@ -204,25 +235,47 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
 // view, sampler and texel buffer view written), and driver segments by their bytes. Unity draws many times with the same bindings, and every new set
 // is an allocation and a vkUpdateDescriptorSets; the driver segment's copy is shared so that a set using it can match.
 enum { SETC = 16384, DRVC = 1024 };
-static struct { uint64_t h, epoch; VkDescriptorSetLayout l; VkDescriptorSet set; size_t off, n; } g_setc[SETC];
+typedef struct { uint64_t h, epoch; VkDescriptorSetLayout l; VkDescriptorSet set; size_t off, n; } setc_ent_t;
+static setc_ent_t g_setc[SETC], g_psetc[SETC];
 // A hash collision must not reuse different descriptors (#2). Keys own explicit Vulkan fields, never scratch pointers or C padding.
-// The CPU arena is bounded at 16 MiB and reused at the next submission. When full, new sets simply stay uncached.
+// The CPU arena is bounded at 16 MiB and reused at the next submission/pool rotation. When full, new sets simply stay uncached.
 enum { SET_KEY_WORDS = 2048, SET_KEY_ARENA_WORDS = 2 * 1024 * 1024 };
 static uint64_t g_set_keys[SET_KEY_ARENA_WORDS], g_set_key_epoch;
-static size_t g_set_key_used;
+static uint64_t g_pset_keys[SET_KEY_ARENA_WORDS], g_pset_gen, g_pset_vdrop, g_pset_pgen;
+static size_t g_set_key_used, g_pset_key_used;
+uint32_t vk_pool_gen(void);
+static void persist_sync(void) {
+    uint64_t vdrop = __atomic_load_n(&g_view_drop_gen, __ATOMIC_ACQUIRE);
+    uint64_t pgen = (uint64_t)vk_pool_gen();
+    uint64_t pg = vk_persist_pool_gen();
+    if ((g_pset_vdrop && g_pset_vdrop != vdrop) || (g_pset_pgen && g_pset_pgen != pgen)) {
+        vk_persist_pool_rotate();
+        pg = vk_persist_pool_gen();
+    }
+    if (pg != g_pset_gen || vdrop != g_pset_vdrop || pgen != g_pset_pgen) {
+        g_pset_gen = pg; g_pset_vdrop = vdrop; g_pset_pgen = pgen;
+        g_pset_key_used = 0;
+    }
+}
+static unsigned setc_find(const setc_ent_t *tab, const uint64_t *arena, uint64_t ep, uint64_t h, VkDescriptorSetLayout l, const uint64_t *key, size_t nk) {
+    unsigned k0 = (unsigned)(h & (SETC - 1)), k1 = k0 ^ 1u;
+    if (tab[k0].epoch == ep && tab[k0].h == h && tab[k0].l == l && tab[k0].n == nk && !memcmp(arena + tab[k0].off, key, nk * sizeof *key)) return k0;
+    if (tab[k1].epoch == ep && tab[k1].h == h && tab[k1].l == l && tab[k1].n == nk && !memcmp(arena + tab[k1].off, key, nk * sizeof *key)) return k1;
+    return SETC;
+}
+static void setc_put(setc_ent_t *tab, uint64_t *arena, size_t *used, uint64_t ep, uint64_t h, VkDescriptorSetLayout l, VkDescriptorSet set, const uint64_t *key, size_t nk, uint64_t seq) {
+    unsigned k0 = (unsigned)(h & (SETC - 1)), k1 = k0 ^ 1u;
+    unsigned ins = tab[k0].epoch != ep ? k0 : tab[k1].epoch != ep ? k1 : ((seq & 1u) ? k1 : k0);
+    memcpy(arena + *used, key, nk * sizeof *key);
+    tab[ins].h = h; tab[ins].epoch = ep; tab[ins].l = l; tab[ins].set = set; tab[ins].off = *used; tab[ins].n = nk;
+    *used += nk;
+}
 // Keep equality bytes in ordinary CPU memory: mapped scratch may be uncached.
 // The maximum live prefix is c2's 0x968 bytes; bytes beyond each prefix are zero.
 // GPU-written segments must stay outside this immutable cache.
 static struct { uint64_t h, epoch; VkBuffer b; VkDeviceSize o; size_t n; uint8_t data[0x968]; } g_drvc[DRVC];
 uint64_t g_set_key_bypass;   // cacheable misses left uncached because the per-submission key arena is full
 uint64_t g_set_hits, g_set_new, g_ns_set_build, g_ns_set_hash, g_ns_set_new;   // descriptor sets: reused, new; time collecting their descriptors, hashing them, allocating and writing new ones
-// content hash of descriptor sets and driver segments: 8 bytes a step (a set with 32-slot texture arrays is several KB, which byte-wise FNV took milliseconds a frame over)
-static inline uint64_t fnv(uint64_t h, const void *p, size_t n) {
-    const uint8_t *b = p; size_t i = 0;
-    for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, b + i, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
-    for (; i < n; i++) { h ^= b[i]; h *= 0x100000001b3ull; }
-    return h;
-}
 // Static descriptor content only: stage_set has already moved dynamic buffer offsets to the bind.
 // 2048 words cover its 96 writes, 384 image entries and 96 buffer/texel entries; larger keys bypass caching.
 static size_t set_key(uint64_t key[SET_KEY_WORDS], VkDescriptorSetLayout layout, const VkWriteDescriptorSet *w, uint32_t nw) {
@@ -240,7 +293,13 @@ static size_t set_key(uint64_t key[SET_KEY_WORDS], VkDescriptorSetLayout layout,
     }
     return n;
 }
-static void drv_shared(int st, int bank, VkBuffer *buf, VkDeviceSize *off, int dyn) {   // the driver segment: built, then one copy per distinct content in the submission
+static void drv_shared(int st, int bank, VkBuffer *buf, VkDeviceSize *off, int dyn, int *is_const_out) {   // the driver segment: built, then one copy per distinct content in the submission
+    if (is_const_out) *is_const_out = 0;
+    if (bank == 0 && st < 3 && !g_draw_binst && !g_ssbo_nonzero[st] && !g_x_nodrvc) {
+        *buf = vk_drv0_const_buffer(); *off = 0;
+        if (is_const_out) *is_const_out = 1;
+        return;
+    }
     if (bank == 0 && st < 3 && !g_x_nodrvc &&
         g_drv0_fast[st].epoch == g_set_epoch &&
         g_drv0_fast[st].ssbo_gen == g_ssbo_gen[st] &&
@@ -277,9 +336,9 @@ static void vk_cross(int k, uint64_t a, uint64_t n, const vkpool_t *p) {
     uint64_t c = ++g_cross[k]; if (!(c & (c - 1))) VKLOG("%s%llu %s across a memory pool chunk's end (this one %#llx +%#llx, the chunk ends at %#llx)", k == 1 || k == 3 ? "[RED] " : "", (unsigned long long)c, what[k],
                                                            (unsigned long long)a, (unsigned long long)n, (unsigned long long)p->hi);
 }
-uint32_t vk_pool_gen(void);
 // a constant buffer binding's descriptor (stage_set, set_memo_get): its pool's buffer from the alignment boundary below it, or the shadow of the deferred updates over it
-static void cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescriptorBufferInfo *bi) {
+static void cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescriptorBufferInfo *bi, int *scratch_out) {
+    if (scratch_out) *scratch_out = 0;
     const p_bind_buf *u = b->reg >= 0 && b->reg < 16 ? &S.ubo[st][b->reg] : NULL;
     uint64_t n = u && u->size ? (u->size > 65536 ? 65536 : u->size) : 65536; VkBuffer buf; VkDeviceSize off;
     static struct { uint32_t gen; vkpool_t *p; } cbuf_pc[4]; static unsigned cbuf_pi;
@@ -306,12 +365,13 @@ static void cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescrip
                 cc[k].a = u->addr; cc[k].n = n; cc[k].ep = g_set_epoch; cc[k].gen = g_ubd_gen; cc[k].b = buf; cc[k].o = off;
             } else { buf = cc[k].b; off = cc[k].o; }
             if (__builtin_expect(g_ubolog_key != 0, 0)) ubo_log(s, st, b->reg, u->addr, n);
+            if (scratch_out) *scratch_out = 1;
             *bi = (VkDescriptorBufferInfo){buf, off, n}; return;
         }
         n = p->hi - p->lo - off;
     }
     if (__builtin_expect(g_ubolog_key != 0, 0)) ubo_log(s, st, b->reg, u->addr, n);
-    if (__builtin_expect(g_vk_nubd != 0, 0) && vk_ubd_shadow(u->addr, n, &buf, &off)) { *bi = (VkDescriptorBufferInfo){buf, off, n}; return; }   // deferred updates in it: their shadow
+    if (__builtin_expect(g_vk_nubd != 0, 0) && vk_ubd_shadow(u->addr, n, &buf, &off)) { if (scratch_out) *scratch_out = 1; *bi = (VkDescriptorBufferInfo){buf, off, n}; return; }   // deferred updates in it: their shadow
     VkDeviceSize al = V.props.limits.minUniformBufferOffsetAlignment; if (off % al) VKRED_ONCE(40, "uniform buffer at an offset not aligned to %llu", (unsigned long long)al);
     *bi = (VkDescriptorBufferInfo){buf, p->boff + off - off % al, n + off % al};   // (off is from the pool's start, its buffer starts boff before it)
 }
@@ -323,31 +383,110 @@ static void cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescrip
 // first build gave them: the fence it names is the same for the whole submission. Not for compute (its driver segment holds the dispatch size and its storage
 // buffers are marked written), nor for a shader that reads handles or addresses from uniform buffer memory (that memory changes under the same bindings).
 // DM_VK_X_NOSETMEMO=1 (live): always collected. DM_VK_X_SETVERIFY=1 (live): one hit in 64 is collected anyway and compared, [RED] on a difference
-enum { MEMO_CB = 16, MEMO_WAYS = 16 };
-typedef struct { vkshader_t *s; uint64_t epoch, bind, ubo, ubd, tex, samp, h, um, im, cgen[MEMO_CB]; uint32_t pool, binst, dofs[96]; int ncb; uint8_t ci[MEMO_CB], cpos[MEMO_CB]; VkDescriptorBufferInfo cd[MEMO_CB]; VkDescriptorSet set; } set_memo_t;
-static set_memo_t g_smemo[3][MEMO_WAYS]; static uint8_t g_smemo_next[3]; static uint64_t g_bind_gen[6], g_ubo_gen[6], g_ubo_slot_gen[6][16];   // a stage's handles or storage buffers changed (bind_handles_rec, OP_BIND_SSBO), its uniform buffers (OP_BIND_UBO)
+enum { MEMO_CB = 16, MEMO_REFS = 32, MEMO_BUCKETS = 64, MEMO_WAYS = 4 };
+enum { REF_TEX_SLOT = 1, REF_SAMP_SLOT = 2, REF_IMG_SLOT = 3, REF_SBUF_SLOT = 4 };
+typedef struct {
+    vkshader_t *s;
+    uint64_t epoch, pset_gen, vdrop, dirty, pkg_rel;
+    uint64_t bind, ubo, ubd, tex, samp, ssbo_gen;
+    uint64_t h, um, im, cgen[MEMO_CB];
+    uint64_t img_w0_mask, img_stor_mask;
+    uint32_t pool, binst, dofs[96];
+    uint8_t persist, has_pkg, has_drv0, ncb, nrefs, nimgs;
+    uint8_t ci[MEMO_CB], cpos[MEMO_CB];
+    VkDescriptorBufferInfo cd[MEMO_CB];
+    uint8_t rkind[MEMO_REFS]; uint16_t rslot[MEMO_REFS]; uint64_t rval[MEMO_REFS], rsseq[MEMO_REFS];
+    vkimg_t *imgs[MEMO_REFS];
+    VkDescriptorSet set;
+} set_memo_t;
+static set_memo_t g_smemo[3][MEMO_BUCKETS][MEMO_WAYS];
+static uint8_t g_smemo_next[3][MEMO_BUCKETS];
+static uint64_t g_bind_gen[6], g_ubo_gen[6], g_ubo_slot_gen[6][16];   // a stage's handles or storage buffers changed (bind_handles_rec, OP_BIND_SSBO), its uniform buffers (OP_BIND_UBO)
 uint64_t g_set_memo, g_set_memo_bad;   // memo hits, and differences the verify mode found
 extern uint64_t g_ubd_gen;
+static inline unsigned memo_bucket(const vkshader_t *s) { return (unsigned)((s->key ^ (s->key >> 17)) & (MEMO_BUCKETS - 1)); }
 static int set_memo_ok(vkshader_t *s) {
-    if (!s->setmemo) { int ok = 1, ncb = 0;
-        for (int i = 0; i < s->nbind; i++) { const dmsv_bind *b = &s->b[i]; ncb += b->kind == RK_CBUF;
-            ok &= b->kind != RK_TEXD && b->kind != RK_SAMPD && b->kind != RK_SBUF_UBO && b->kind != RK_UBO_PTR && b->kind != RK_TEX_UBO && b->kind != RK_IMG_UBO && b->kind != RK_TBUF_UBO && b->samp != RS_UBO && i < 256; }
-        s->setmemo = ok && ncb <= MEMO_CB ? 1 : 2; }
+    if (!s->setmemo) {
+        int ok = 1, ncb = 0, nrefs = 0, nimgs = 0;
+        for (int i = 0; i < s->nbind; i++) {
+            const dmsv_bind *b = &s->b[i];
+            int k = b->kind;
+            int k_ok = (k == RK_SUPPORT || k == RK_C1 || k == RK_CBUF || k == RK_DRV || k == RK_SBUF ||
+                        (k == RK_TEX && b->count == 1) || (k == RK_IMG && b->count <= 1));
+            ok &= k_ok && b->samp != RS_UBO && i < 256;
+            ncb += (k == RK_CBUF);
+            if (k == RK_TEX || k == RK_IMG) { nrefs++; nimgs++; if (b->samp == RS_SLOT) nrefs++; }
+            else if (k == RK_SBUF) { nrefs++; }
+        }
+        s->setmemo = (ok && ncb <= MEMO_CB && nrefs <= MEMO_REFS && nimgs <= MEMO_REFS) ? 1 : 2;
+    }
     return s->setmemo == 1;
 }
-static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs, int *slot_out) {
+static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs, int *bk_out, int *way_out) {
+    uint64_t gtex = __atomic_load_n(&g_tex_gen, __ATOMIC_ACQUIRE);
     uint64_t gsamp = __atomic_load_n(&g_samp_gen, __ATOMIC_ACQUIRE);
+    uint64_t vdrop = __atomic_load_n(&g_view_drop_gen, __ATOMIC_ACQUIRE);
+    uint64_t prel = __atomic_load_n(&g_pkg_rel_gen, __ATOMIC_ACQUIRE);
+    uint64_t dnow = nvn_dirty_now();
     uint32_t gpool = vk_pool_gen();
+    unsigned bk = memo_bucket(s);
     for (int way = 0; way < MEMO_WAYS; way++) {
-        set_memo_t *m = &g_smemo[st][way];
-        if (m->s != s || m->epoch != g_set_epoch || m->bind != g_bind_gen[st] || m->tex != g_tex_gen || m->samp != gsamp || m->pool != gpool || m->binst != g_draw_binst) continue;
-        if (m->ubo != g_ubo_gen[st] || m->ubd != g_ubd_gen) {   // only re-resolve UBO slots whose binding or deferred updates changed
-            int ok = 1, ubd_same = m->ubd == g_ubd_gen;
+        set_memo_t *m = &g_smemo[st][bk][way];
+        if (m->s != s || m->tex != gtex || m->samp != gsamp || m->pool != gpool || m->binst != g_draw_binst) continue;
+        if (m->persist) {
+            if (!g_persist_desc || m->pset_gen != g_pset_gen || m->vdrop != vdrop) continue;
+            if (m->has_pkg && (m->dirty != dnow || m->pkg_rel != prel)) continue;
+        } else {
+            if (m->epoch != g_set_epoch) continue;
+        }
+        if (m->has_drv0 && (m->persist ? g_ssbo_nonzero[st] : (m->ssbo_gen != g_ssbo_gen[st]))) continue;
+        int w0_bad = 0;
+        for (int j = 0; j < m->nimgs; j++) {
+            if (m->imgs[j] && ((m->img_w0_mask >> j) & 1ull) && m->imgs[j]->wseq != 0) { w0_bad = 1; break; }
+        }
+        if (w0_bad) continue;
+        if (m->epoch != g_set_epoch || m->bind != g_bind_gen[st]) {
+            int ok = 1;
+            for (int r = 0; r < m->nrefs; r++) {
+                uint16_t sl = m->rslot[r];
+                switch (m->rkind[r]) {
+                case REF_TEX_SLOT: {
+                    uint64_t cur = vk_tex_slot_handle(S.tex[st], S.img[st], sl);
+                    uint64_t sq = (g_samp_snap && sl < 256) ? S.tex_sseq[st][sl] : 0;
+                    if (cur != m->rval[r] || (g_samp_snap && sq != m->rsseq[r])) ok = 0;
+                    break;
+                }
+                case REF_SAMP_SLOT: {
+                    uint64_t cur = sl < 128 ? S.samp[st][sl] : 0;
+                    uint64_t sq = (g_samp_snap && sl < 128) ? S.samp_sseq[st][sl] : 0;
+                    if (cur != m->rval[r] || (g_samp_snap && sq != m->rsseq[r])) ok = 0;
+                    break;
+                }
+                case REF_IMG_SLOT: {
+                    uint64_t cur = sl < 32 ? S.img[st][sl] : 0;
+                    if (cur != m->rval[r]) ok = 0;
+                    break;
+                }
+                case REF_SBUF_SLOT: {
+                    uint64_t a = sl < 16 ? S.ssbo[st][sl].addr : 0;
+                    uint64_t sz = sl < 16 ? S.ssbo[st][sl].size : 0;
+                    if (a != m->rval[r] || sz != m->rsseq[r]) ok = 0;
+                    break;
+                }
+                default: ok = 0; break;
+                }
+                if (!ok) break;
+            }
+            if (!ok) continue;
+        }
+        if (m->epoch != g_set_epoch || m->ubo != g_ubo_gen[st] || m->ubd != g_ubd_gen) {   // only re-resolve UBO slots whose binding or deferred updates changed
+            int ok = 1, ubd_same = (m->epoch == g_set_epoch && m->ubd == g_ubd_gen);
             for (int c = 0; c < m->ncb; c++) {
                 const dmsv_bind *cb = &s->b[m->ci[c]];
                 uint64_t sg = (cb->reg >= 0 && cb->reg < 16) ? g_ubo_slot_gen[st][cb->reg] : 0;
                 if (ubd_same && m->cgen[c] == sg) continue;
-                VkDescriptorBufferInfo d; cbuf_desc(st, s, cb, &d);
+                VkDescriptorBufferInfo d; int sc = 0; cbuf_desc(st, s, cb, &d, &sc);
+                if (sc && m->persist) { ok = 0; break; }
                 if (d.buffer != m->cd[c].buffer || d.range != m->cd[c].range || (m->cpos[c] == 0xff && d.offset != m->cd[c].offset)) { ok = 0; break; }
                 if (m->cpos[c] != 0xff) m->dofs[m->cpos[c]] = (uint32_t)d.offset;
                 m->cgen[c] = sg;
@@ -355,8 +494,19 @@ static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs, int *slot_out) {
             if (!ok) continue;
             m->ubo = g_ubo_gen[st]; m->ubd = g_ubd_gen;
         }
+        m->epoch = g_set_epoch; m->bind = g_bind_gen[st];
+        if (m->persist) vk_persist_pool_mark_used();
+        uint64_t f = mtl_last_fence() + 1;
+        for (int j = 0; j < m->nimgs; j++) {
+            vkimg_t *im = m->imgs[j];
+            if (!im) continue;
+            im->used = g_tex_frame; im->last_use = f;
+            if (im->packaged) im->pkg_used = g_tex_frame;
+            if ((m->img_stor_mask >> j) & 1ull) im->gpu_w = 1;
+            vk_watch(im, "sampled");
+        }
         memcpy(dofs, m->dofs, sizeof *dofs * (size_t)s->ndyn); g_num_um = m->um; g_num_im = m->im;
-        *slot_out = way;
+        *bk_out = (int)bk; *way_out = way;
         return 1;
     }
     return 0;
@@ -371,14 +521,20 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         if (k == RK_SBUF || k == RK_SBUF_UBO || k == RK_IMG || k == RK_IMG_UBO || k == RK_IMG_TBUF) { vk_readback_unknown(); break; }
         if (d != RD_UBO && d != RD_SAMPLED && d != RD_TBUF && d != RD_IMAGE && d != RD_SAMPLER) { vk_readback_unknown(); break; }
     }
+    persist_sync();
     int memo = st < 3 && !g_x_nosetmemo && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && !g_ubolog_key && g_td_off < 0 && set_memo_ok(s), verify = 0;
-    uint32_t vd[96]; uint64_t vum = 0, vim = 0; int hit_way = 0;   // verify: what the memo gave
-    if (memo && set_memo_get(st, s, dofs, &hit_way)) { static unsigned nv; if (!g_x_setverify || ++nv % 64) { g_set_memo++; return g_smemo[st][hit_way].set; }
+    uint32_t vd[96]; uint64_t vum = 0, vim = 0; int hit_bk = 0, hit_way = 0;   // verify: what the memo gave
+    if (memo && set_memo_get(st, s, dofs, &hit_bk, &hit_way)) { static unsigned nv; if (!g_x_setverify || ++nv % 64) { g_set_memo++; return g_smemo[st][hit_bk][hit_way].set; }
         verify = 1; memcpy(vd, dofs, sizeof *dofs * (size_t)s->ndyn); vum = g_num_um; vim = g_num_im; }
-    uint64_t gtex = g_tex_gen, gsamp = __atomic_load_n(&g_samp_gen, __ATOMIC_ACQUIRE); uint32_t gpool = vk_pool_gen();   // before collecting: a change racing it (game thread) leaves the memo outdated
+    uint64_t gtex = __atomic_load_n(&g_tex_gen, __ATOMIC_ACQUIRE), gsamp = __atomic_load_n(&g_samp_gen, __ATOMIC_ACQUIRE);   // before collecting: a change racing it (game thread) leaves the memo outdated
+    uint64_t vdrop = __atomic_load_n(&g_view_drop_gen, __ATOMIC_ACQUIRE), prel = __atomic_load_n(&g_pkg_rel_gen, __ATOMIC_ACQUIRE), dnow = nvn_dirty_now();
+    uint32_t gpool = vk_pool_gen();
     VkDescriptorSet set = VK_NULL_HANDLE; struct { uint32_t b, o; int i; } dp[96]; int nd = 0; uint64_t tb0 = tick();
     VkWriteDescriptorSet w[96]; VkDescriptorBufferInfo bi[96]; VkDescriptorImageInfo ii[96 * 4]; VkBufferView bv[128]; uint32_t nw = 0, nii = 0, nbv = 0;
     int ncb = 0; uint8_t mci[MEMO_CB]; VkDescriptorBufferInfo mcd[MEMO_CB];   // the constant buffers, for the memo
+    int persist_ok = g_persist_desc && st < 3 && !indirect_c0 && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && g_td_off < 0;
+    int has_pkg = 0, has_drv0 = 0, nrefs = 0, nimgs = 0; uint64_t img_w0_mask = 0, img_stor_mask = 0;
+    uint8_t mrkind[MEMO_REFS]; uint16_t mrslot[MEMO_REFS]; uint64_t mrval[MEMO_REFS], mrsseq[MEMO_REFS]; vkimg_t *mimgs[MEMO_REFS];
     g_num_um = g_num_im = 0;
     int dynslots = 0;
     if (DM_GAME_TEX_DYN_SLOTS) for (int j = 0; j < s->nbind; j++)
@@ -396,7 +552,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         switch (b->kind) {
         case RK_SUPPORT: bi[nw] = (VkDescriptorBufferInfo){vk_support_buffer(), 0, 65536}; break;
         case RK_C1: vk_shader_c1(s, &buf, &off, &len); bi[nw] = (VkDescriptorBufferInfo){buf, off, len}; break;
-        case RK_CBUF: cbuf_desc(st, s, b, &bi[nw]); if (ncb < MEMO_CB) { mci[ncb] = (uint8_t)i; mcd[ncb++] = bi[nw]; } break;
+        case RK_CBUF: { int cb_sc = 0; cbuf_desc(st, s, b, &bi[nw], &cb_sc); if (cb_sc) persist_ok = 0; if (ncb < MEMO_CB) { mci[ncb] = (uint8_t)i; mcd[ncb++] = bi[nw]; } break; }
         case RK_DRV: {
             if (indirect_c0 && st == 5 && b->reg == 0) {
                 if (!indirect_c0->buffer) {   // several bindings of c0 in one shader share this dispatch's segment
@@ -404,13 +560,23 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                     drv_segment(st, 0, d, dynslots); memset(d + 0x648, 0, 0x1000 - 0x648); indirect_c0->range = 0x1000;
                 }
                 bi[nw] = *indirect_c0;   // retain the real offset before dynamic descriptors move it into dofs
-            } else { VkBuffer sb; VkDeviceSize so; drv_shared(st, b->reg, &sb, &so, dynslots); bi[nw] = (VkDescriptorBufferInfo){sb, so, 0x1000}; }
+                persist_ok = 0;
+            } else {
+                VkBuffer sb; VkDeviceSize so; int drv_const = 0;
+                drv_shared(st, b->reg, &sb, &so, dynslots, &drv_const);
+                bi[nw] = (VkDescriptorBufferInfo){sb, so, 0x1000};
+                if (!drv_const) persist_ok = 0;
+                if (b->reg == 0) has_drv0 = 1;
+            }
             break; }
         case RK_SBUF: case RK_UBO_PTR: case RK_SBUF_UBO: {
             uint64_t a = 0, n = 0;
-            if (b->kind == RK_SBUF && b->reg >= 0 && b->reg < 16) { a = S.ssbo[st][b->reg].addr; n = S.ssbo[st][b->reg].size; }
-            else if (b->kind == RK_UBO_PTR && b->reg >= 0 && b->reg < 16) { a = S.ubo[st][b->reg].addr; n = S.ubo[st][b->reg].size; }
-            else if (b->kind == RK_SBUF_UBO) { a = (uint64_t)ubo_word(st, b->reg, b->off) | (uint64_t)ubo_word(st, b->reg, b->off + 4) << 32; }
+            if (b->kind == RK_SBUF && b->reg >= 0 && b->reg < 16) {
+                a = S.ssbo[st][b->reg].addr; n = S.ssbo[st][b->reg].size;
+                if (nrefs < MEMO_REFS) { mrkind[nrefs] = REF_SBUF_SLOT; mrslot[nrefs] = (uint16_t)b->reg; mrval[nrefs] = a; mrsseq[nrefs++] = n; }
+            }
+            else if (b->kind == RK_UBO_PTR && b->reg >= 0 && b->reg < 16) { a = S.ubo[st][b->reg].addr; n = S.ubo[st][b->reg].size; persist_ok = 0; }
+            else if (b->kind == RK_SBUF_UBO) { a = (uint64_t)ubo_word(st, b->reg, b->off) | (uint64_t)ubo_word(st, b->reg, b->off + 4) << 32; persist_ok = 0; }
             vkpool_t *p = a ? vk_pool_of(a, 1) : NULL;
             if (p) { buf = p->buf; off = a - p->lo; if (n && off + n > p->hi - p->lo && p->hi < p->end) vk_cross(1, a, n, p); if (!n || off + n > p->hi - p->lo) n = p->hi - p->lo - off;
                 // bound from the 256-byte boundary below it, the boundary the translator offsets every access from (shader_vk.py SB_ALIGN; a multiple of any device's minimum alignment)
@@ -423,16 +589,33 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             int cnt = b->count ? b->count : 32;
             // Twelve 32-entry arrays fill ii; even a scalar after them needs a capacity check, never a truncated write.
             if (nii + (uint32_t)cnt > sizeof ii / sizeof *ii) die("[RED] [vk] image descriptor array exceeds capacity");
+            if (b->kind != RK_TEX || cnt > 1) persist_ok = 0;
             for (int k = 0; k < cnt; k++) {
                 uint64_t h = b->kind == RK_TEX ? vk_tex_slot_handle(S.tex[st], S.img[st], (unsigned)b->reg) :
                              b->kind == RK_TEX_UBO ? mem_handle(ubo_word(st, b->reg, b->off + 8 * k)) : (b->off >= 0 ? c2_handle(st, b->off + 8 * k) : 0);
                 g_tex_sseq = b->kind == RK_TEX && b->reg >= 0 && b->reg < 256 ? S.tex_sseq[st][b->reg] : 0;
-                int num = tex_desc_for(st, b, h, &ii[nii + k], 0);
+                vkimg_t *im = NULL; int pk = 0;
+                int num = tex_desc_for(st, b, h, &ii[nii + k], 0, &im, &pk);
                 if (num && i < 64) { if (num == 1) g_num_um |= 1ull << i; else g_num_im |= 1ull << i; }
+                if (pk == 0) persist_ok = 0; else if (pk == 2) has_pkg = 1;
+                if (b->kind == RK_TEX && cnt == 1) {
+                    if (nrefs < MEMO_REFS) { mrkind[nrefs] = REF_TEX_SLOT; mrslot[nrefs] = (uint16_t)(unsigned)b->reg; mrval[nrefs] = h; mrsseq[nrefs++] = g_tex_sseq; }
+                    if (b->samp == RS_SLOT && nrefs < MEMO_REFS) {
+                        uint16_t ss = (uint16_t)b->samp_arg;
+                        mrkind[nrefs] = REF_SAMP_SLOT; mrslot[nrefs] = ss;
+                        mrval[nrefs] = ss < 128 ? S.samp[st][ss] : 0;
+                        mrsseq[nrefs++] = ss < 128 ? S.samp_sseq[st][ss] : 0;
+                    }
+                    if (nimgs < MEMO_REFS) {
+                        if (im && im->wseq == 0) img_w0_mask |= 1ull << nimgs;
+                        mimgs[nimgs++] = im;
+                    }
+                }
             }
             wr->pImageInfo = &ii[nii]; nii += (uint32_t)cnt; wr->descriptorCount = (uint32_t)cnt; wr->descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; nw++;
             continue; }
         case RK_TEXD: case RK_SAMPD: {
+            persist_ok = 0;
             int cnt = b->count ? b->count : 32;
             if (b->desc == RD_TBUF) {
                 if (cnt > 32 || nbv + (uint32_t)cnt > sizeof bv / sizeof *bv) die("[RED] [vk] dynamic texel buffer array exceeds capacity");
@@ -467,7 +650,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                         if (view_num(t, v)) fits = 0; // these arrays declare floating-point texels
                     }
                     dmsv_bind vb = *b; vb.samp = RS_TEX;
-                    tex_desc_for(st, &vb, fits ? h : 0, di, 0);
+                    tex_desc_for(st, &vb, fits ? h : 0, di, 0, NULL, NULL);
                     di->sampler = VK_NULL_HANDLE; // separate sampled image, not combined
                 }
             }
@@ -479,9 +662,20 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         case RK_IMG: case RK_IMG_UBO: {
             if (nii >= sizeof ii / sizeof *ii) die("[RED] [vk] storage image descriptor exceeds capacity");
             uint64_t h = b->kind == RK_IMG ? (b->reg >= 0 && b->reg < 32 ? S.img[st][b->reg] : 0) : mem_handle(ubo_word(st, b->reg, b->off));
-            tex_desc_for(st, b, h, &ii[nii], 1); wr->pImageInfo = &ii[nii++]; wr->descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; nw++;
+            vkimg_t *im = NULL; int pk = 0;
+            tex_desc_for(st, b, h, &ii[nii], 1, &im, &pk); wr->pImageInfo = &ii[nii++]; wr->descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; nw++;
+            if (b->kind != RK_IMG || pk == 0) persist_ok = 0; else if (pk == 2) has_pkg = 1;
+            if (b->kind == RK_IMG && b->reg >= 0 && b->reg < 32) {
+                if (nrefs < MEMO_REFS) { mrkind[nrefs] = REF_IMG_SLOT; mrslot[nrefs] = (uint16_t)b->reg; mrval[nrefs] = h; mrsseq[nrefs++] = 0; }
+                if (nimgs < MEMO_REFS) {
+                    if (im && im->wseq == 0) img_w0_mask |= 1ull << nimgs;
+                    img_stor_mask |= 1ull << nimgs;
+                    mimgs[nimgs++] = im;
+                }
+            }
             continue; }
         case RK_TBUF: case RK_TBUF_UBO: case RK_IMG_TBUF: {
+            persist_ok = 0;
             if (nbv >= sizeof bv / sizeof *bv) die("[RED] [vk] texel buffer descriptor exceeds capacity");
             uint64_t h = b->kind == RK_TBUF ? vk_tex_slot_handle(S.tex[st], S.img[st], (unsigned)b->reg) : b->kind == RK_IMG_TBUF ? (b->reg >= 0 && b->reg < 32 ? S.img[st][b->reg] : 0) : mem_handle(ubo_word(st, b->reg, b->off));
             const view_t *v; const tex_t *t = NULL; int tid = (int)(h & 0xfffff);
@@ -529,38 +723,71 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     uint64_t key[SET_KEY_WORDS]; size_t nk = set_key(key, s->dsl, w, nw);
     uint64_t h = fnv(0xcbf29ce484222325ull, key, nk * sizeof *key);
     if (g_set_key_epoch != g_set_epoch) { g_set_key_used = 0; g_set_key_epoch = g_set_epoch; }
-    unsigned k0 = (unsigned)(h & (SETC - 1)), k1 = k0 ^ 1u; uint64_t tb2 = tick(); g_ns_set_hash += tb2 - tb1;
+    uint64_t tb2 = tick(); g_ns_set_hash += tb2 - tb1;
     int cacheable = nk && !g_tracing && !g_x_nosetc;
-    unsigned hit_k = SETC;
-    if (cacheable) {
-        if (g_setc[k0].epoch == g_set_epoch && g_setc[k0].h == h && g_setc[k0].l == s->dsl && g_setc[k0].n == nk &&
-            !memcmp(g_set_keys + g_setc[k0].off, key, nk * sizeof *key)) hit_k = k0;
-        else if (g_setc[k1].epoch == g_set_epoch && g_setc[k1].h == h && g_setc[k1].l == s->dsl && g_setc[k1].n == nk &&
-                 !memcmp(g_set_keys + g_setc[k1].off, key, nk * sizeof *key)) hit_k = k1;
+    int used_persist = 0;
+    if (cacheable && persist_ok) {
+        unsigned hit_p = setc_find(g_psetc, g_pset_keys, g_pset_gen, h, s->dsl, key, nk);
+        if (hit_p < SETC) {
+            g_set_hits++; set = g_psetc[hit_p].set; used_persist = 1; vk_persist_pool_mark_used();
+        } else {
+            set = vk_alloc_persist_set(s->dsl);
+            if (set) {
+                uint64_t pg_now = vk_persist_pool_gen();
+                if (pg_now != g_pset_gen) { g_pset_gen = pg_now; g_pset_key_used = 0; }
+                g_set_new++;
+                for (uint32_t i = 0; i < nw; i++) w[i].dstSet = set;
+                vkUpdateDescriptorSets(V.dev, nw, w, 0, NULL);
+                if (nk <= SET_KEY_ARENA_WORDS - g_pset_key_used)
+                    setc_put(g_psetc, g_pset_keys, &g_pset_key_used, g_pset_gen, h, s->dsl, set, key, nk, g_set_new);
+                else g_set_key_bypass++;
+                vk_persist_pool_mark_used();
+                used_persist = 1;
+                g_ns_set_new += tick() - tb2;
+            } else {
+                persist_ok = 0;
+            }
+        }
     }
-    if (hit_k < SETC) { g_set_hits++; set = g_setc[hit_k].set; }
-    else { set = vk_alloc_set(s->dsl); g_set_new++;
-        for (uint32_t i = 0; i < nw; i++) w[i].dstSet = set;
-        vkUpdateDescriptorSets(V.dev, nw, w, 0, NULL);
-        if (cacheable && nk <= SET_KEY_ARENA_WORDS - g_set_key_used) {
-            unsigned ins = g_setc[k0].epoch != g_set_epoch ? k0 : g_setc[k1].epoch != g_set_epoch ? k1 : ((g_set_new & 1u) ? k1 : k0);
-            memcpy(g_set_keys + g_set_key_used, key, nk * sizeof *key);
-            g_setc[ins].h = h; g_setc[ins].epoch = g_set_epoch; g_setc[ins].l = s->dsl; g_setc[ins].set = set; g_setc[ins].off = g_set_key_used; g_setc[ins].n = nk;
-            g_set_key_used += nk;
-        } else if (cacheable) g_set_key_bypass++;
-        g_ns_set_new += tick() - tb2; }
+    if (!used_persist) {
+        unsigned hit_k = cacheable ? setc_find(g_setc, g_set_keys, g_set_epoch, h, s->dsl, key, nk) : SETC;
+        if (hit_k < SETC) { g_set_hits++; set = g_setc[hit_k].set; }
+        else { set = vk_alloc_set(s->dsl); g_set_new++;
+            for (uint32_t i = 0; i < nw; i++) w[i].dstSet = set;
+            vkUpdateDescriptorSets(V.dev, nw, w, 0, NULL);
+            if (cacheable && nk <= SET_KEY_ARENA_WORDS - g_set_key_used)
+                setc_put(g_setc, g_set_keys, &g_set_key_used, g_set_epoch, h, s->dsl, set, key, nk, g_set_new);
+            else if (cacheable) g_set_key_bypass++;
+            g_ns_set_new += tick() - tb2; }
+    }
     // verify: the same content (hash), integer-texel bindings and dynamic offsets as the memo gave. A lone difference in dofs alone can be a driver segment
     // copied again after its g_drvc entry was taken by another (the memo's copy is as good); anything repeated is a dependency the memo misses
-    if (verify && (h != g_smemo[st][hit_way].h || g_num_um != vum || g_num_im != vim || memcmp(vd, dofs, sizeof *dofs * (size_t)s->ndyn))) { g_set_memo_bad++; static int n;
+    if (verify && (h != g_smemo[st][hit_bk][hit_way].h || g_num_um != vum || g_num_im != vim || memcmp(vd, dofs, sizeof *dofs * (size_t)s->ndyn))) { g_set_memo_bad++; static int n;
         if (n++ < 20) VKLOG("[RED] descriptor set memo: stage %d shader %016llx: a fresh set differs from the memo's (hash %016llx / %016llx, um %#llx / %#llx, im %#llx / %#llx, dynamic offsets %s)", st, (unsigned long long)s->key,
-                            (unsigned long long)h, (unsigned long long)g_smemo[st][hit_way].h, (unsigned long long)g_num_um, (unsigned long long)vum, (unsigned long long)g_num_im, (unsigned long long)vim, memcmp(vd, dofs, sizeof *dofs * (size_t)s->ndyn) ? "differ" : "same"); }
+                            (unsigned long long)h, (unsigned long long)g_smemo[st][hit_bk][hit_way].h, (unsigned long long)g_num_um, (unsigned long long)vum, (unsigned long long)g_num_im, (unsigned long long)vim, memcmp(vd, dofs, sizeof *dofs * (size_t)s->ndyn) ? "differ" : "same"); }
     if (memo) {
+        unsigned bk = memo_bucket(s);
         int slot = -1;
-        for (int w_i = 0; w_i < MEMO_WAYS; w_i++) if (g_smemo[st][w_i].s == s && g_smemo[st][w_i].epoch == g_set_epoch) { slot = w_i; break; }
-        if (slot < 0) slot = (int)(g_smemo_next[st]++ & (MEMO_WAYS - 1));
-        set_memo_t *m = &g_smemo[st][slot];   // (set_memo_ok: at most MEMO_CB constant buffers)
-        m->s = s; m->epoch = g_set_epoch; m->bind = g_bind_gen[st]; m->ubo = g_ubo_gen[st]; m->ubd = g_ubd_gen; m->tex = gtex; m->samp = gsamp; m->pool = gpool; m->binst = g_draw_binst;
-        m->h = h; m->um = g_num_um; m->im = g_num_im; m->set = set; memcpy(m->dofs, dofs, sizeof *dofs * (size_t)s->ndyn); m->ncb = ncb; memcpy(m->ci, mci, (size_t)ncb); memcpy(m->cd, mcd, sizeof *mcd * (size_t)ncb);
+        for (int w_i = 0; w_i < MEMO_WAYS; w_i++) if (g_smemo[st][bk][w_i].s == s) { slot = w_i; break; }
+        if (slot < 0) slot = (int)(g_smemo_next[st][bk]++ & (MEMO_WAYS - 1));
+        set_memo_t *m = &g_smemo[st][bk][slot];   // (set_memo_ok: at most MEMO_CB constant buffers)
+        m->s = s; m->epoch = g_set_epoch; m->pset_gen = g_pset_gen; m->vdrop = vdrop; m->dirty = dnow; m->pkg_rel = prel;
+        m->bind = g_bind_gen[st]; m->ubo = g_ubo_gen[st]; m->ubd = g_ubd_gen; m->tex = gtex; m->samp = gsamp; m->ssbo_gen = g_ssbo_gen[st];
+        m->pool = gpool; m->binst = g_draw_binst;
+        m->h = h; m->um = g_num_um; m->im = g_num_im; m->set = set;
+        m->persist = (uint8_t)(persist_ok && used_persist && set != VK_NULL_HANDLE);
+        m->has_pkg = (uint8_t)has_pkg; m->has_drv0 = (uint8_t)has_drv0;
+        m->img_w0_mask = img_w0_mask; m->img_stor_mask = img_stor_mask;
+        m->nrefs = (uint8_t)nrefs; m->nimgs = (uint8_t)nimgs;
+        if (nrefs) {
+            memcpy(m->rkind, mrkind, (size_t)nrefs);
+            memcpy(m->rslot, mrslot, sizeof *mrslot * (size_t)nrefs);
+            memcpy(m->rval, mrval, sizeof *mrval * (size_t)nrefs);
+            memcpy(m->rsseq, mrsseq, sizeof *mrsseq * (size_t)nrefs);
+        }
+        if (nimgs) memcpy(m->imgs, mimgs, sizeof *mimgs * (size_t)nimgs);
+        memcpy(m->dofs, dofs, sizeof *dofs * (size_t)s->ndyn); m->ncb = (uint8_t)ncb;
+        if (ncb) { memcpy(m->ci, mci, (size_t)ncb); memcpy(m->cd, mcd, sizeof *mcd * (size_t)ncb); }
         for (int c = 0; c < ncb; c++) {
             int reg = s->b[mci[c]].reg;
             m->cgen[c] = (reg >= 0 && reg < 16) ? g_ubo_slot_gen[st][reg] : 0;

@@ -92,6 +92,11 @@ void vk_defer_free_image_sub(VkImage i, void *sub);
 void vk_defer_free_view(VkImageView v);
 void vk_defer_free_bview(VkBufferView v);   // a texel buffer view, destroyed when this submission completes
 VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l);    // from this submission's descriptor pools
+uint64_t vk_persist_pool_gen(void);
+void vk_persist_pool_mark_used(void);
+int vk_persist_pool_rotate(void);
+VkDescriptorSet vk_alloc_persist_set(VkDescriptorSetLayout l);
+extern uint64_t g_tex_gen, g_view_drop_gen, g_pkg_rel_gen;
 uint64_t vk_fence_done(void);   // the highest submission fence the GPU has completed
 
 // ---- formats and textures (gfx_vk_tex.c) ----
@@ -157,6 +162,7 @@ void vk_img_barrier_pass(VkCommandBuffer cb);
 void vk_barrier_gfx_pass_end(VkCommandBuffer cb);
 void vk_barrier_gfx_pass_end_ex(VkCommandBuffer cb, int wmem);
 void vk_barrier_dirty(void);
+void vk_img_barrier_lrz(VkCommandBuffer cb, int write);
 extern int g_vk_nubd, g_vk_readback_ranges;
 void vk_tex_prepare(VkCommandBuffer cb, vkimg_t *im);   // first use: transition from UNDEFINED to GENERAL (and upload a packaged texture)
 
@@ -194,6 +200,7 @@ void vk_shaders_open(const char *path);
 VkBuffer vk_support_buffer(void);
 VkBuffer vk_zero_buffer(void);
 VkBuffer vk_default_attribute_buffer(void);
+VkBuffer vk_drv0_const_buffer(void);
 
 // ---- replay (gfx_vk_exec.c) ----
 void vk_exec_reset(void);
