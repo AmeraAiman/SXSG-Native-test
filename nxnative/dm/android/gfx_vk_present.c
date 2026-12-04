@@ -84,7 +84,7 @@ __attribute__((weak)) int dm_overlay_off(int layout, int ctl) { (void)layout; (v
 __attribute__((weak)) float dm_overlay_opacity(void) { return 0.6f; }
 __attribute__((weak)) int dm_overlay_layout(void) { return 0; }
 __attribute__((weak)) int dm_text_entry(char *title, int tcap, char *text, int xcap, int *sel, int *shift) { (void)title; (void)tcap; (void)text; (void)xcap; (void)sel; (void)shift; return 0; }
-static void pace_reset(void); static void ov_fb_drop(void);
+static void pace_reset(void); static void cas_fb_drop(void); static void ov_fb_drop(void);
 // Pre-rotation. A landscape window on a panel whose own orientation is portrait (the Retroid Pocket 5: 1080x1920, the window 1920x1080, currentTransform
 // ROTATE_90) left the turn to Android's compositor, and its display hardware does not rotate such a layer: SurfaceFlinger composited it on the GPU every
 // frame ("CLIENT", "ROT_90" in its layer table) and showed a new frame only every second vsync, 30 fps on screen whatever the game made. With the surface's
@@ -104,7 +104,7 @@ static void rot_drop_image(void) {
 static void swap_destroy(void) {
     pace_reset();
     present_time_reset();
-    if (g_swap) { vkDeviceWaitIdle(V.dev); ov_fb_drop(); for (uint32_t i = 0; i < g_nsimg; i++) if (g_sview[i]) { vkDestroyImageView(V.dev, g_sview[i], NULL); g_sview[i] = VK_NULL_HANDLE; }
+    if (g_swap) { vkDeviceWaitIdle(V.dev); cas_fb_drop(); ov_fb_drop(); for (uint32_t i = 0; i < g_nsimg; i++) if (g_sview[i]) { vkDestroyImageView(V.dev, g_sview[i], NULL); g_sview[i] = VK_NULL_HANDLE; }
                   vkDestroySwapchainKHR(V.dev, g_swap, NULL); g_swap = VK_NULL_HANDLE; rot_drop_image(); g_pre = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR; }
     if (g_surf) { vkDestroySurfaceKHR(V.inst, g_surf, NULL); g_surf = VK_NULL_HANDLE; }
 }
@@ -169,7 +169,47 @@ static int rot_setup(void) {
 static struct {
     VkDescriptorSetLayout dsl; VkPipelineLayout layout; VkDescriptorPool pool;
     VkDescriptorSet set[8]; VkSampler samp; VkPipeline pipe[3]; VkFormat pfmt;
+    VkRenderPass rp[2]; VkFormat rp_fmt;
+    VkFramebuffer fb[8]; VkImageView fbview[8]; VkExtent2D fbext[8];
 } g_cas;
+static void cas_fb_drop(void) {
+    for (int i = 0; i < 8; i++) {
+        if (g_cas.fb[i]) vkDestroyFramebuffer(V.dev, g_cas.fb[i], NULL);
+        g_cas.fb[i] = VK_NULL_HANDLE; g_cas.fbview[i] = VK_NULL_HANDLE; g_cas.fbext[i] = (VkExtent2D){0, 0};
+    }
+}
+static VkRenderPass cas_rp(int clear) {
+    int idx = clear ? 1 : 0;
+    if (g_cas.rp[idx] && g_cas.rp_fmt == g_sfmt) return g_cas.rp[idx];
+    if (g_cas.rp_fmt != g_sfmt) {
+        cas_fb_drop();
+        for (int i = 0; i < 2; i++) if (g_cas.rp[i]) { vkDestroyRenderPass(V.dev, g_cas.rp[i], NULL); g_cas.rp[i] = VK_NULL_HANDLE; }
+        g_cas.rp_fmt = g_sfmt;
+    }
+    VkAttachmentDescription a = {0, g_sfmt, VK_SAMPLE_COUNT_1_BIT,
+        clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE,
+        VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference r = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sp = {0, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, NULL, 1, &r, NULL, NULL, 0, NULL};
+    VkRenderPassCreateInfo ci = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, NULL, 0, 1, &a, 1, &sp, 0, NULL};
+    if (vkCreateRenderPass(V.dev, &ci, NULL, &g_cas.rp[idx])) {
+        VKRED_ONCE(115, "present CAS render pass failed"); g_cas.rp[idx] = VK_NULL_HANDLE;
+    }
+    return g_cas.rp[idx];
+}
+static VkFramebuffer cas_fb(uint32_t idx, VkImageView view, VkExtent2D ext) {
+    VkRenderPass rp = cas_rp(0);
+    if (idx >= 8 || !view || !rp) return VK_NULL_HANDLE;
+    if (g_cas.fb[idx] && g_cas.fbview[idx] == view && g_cas.fbext[idx].width == ext.width && g_cas.fbext[idx].height == ext.height) return g_cas.fb[idx];
+    if (g_cas.fb[idx]) vkDestroyFramebuffer(V.dev, g_cas.fb[idx], NULL);
+    VkFramebufferCreateInfo ci = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, NULL, 0, rp, 1, &view, ext.width, ext.height, 1};
+    if (vkCreateFramebuffer(V.dev, &ci, NULL, &g_cas.fb[idx])) {
+        VKRED_ONCE(116, "present CAS framebuffer failed"); g_cas.fb[idx] = VK_NULL_HANDLE; return VK_NULL_HANDLE;
+    }
+    g_cas.fbview[idx] = view; g_cas.fbext[idx] = ext;
+    return g_cas.fb[idx];
+}
 static int cas_enabled(void) {
     const char *e = getenv("DM_VK_CAS");
     return !(e && !atoi(e));
@@ -223,7 +263,13 @@ static int cas_setup(void) {
         VkDynamicState dyn[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
         VkPipelineDynamicStateCreateInfo dy = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, 2, dyn};
         VkPipelineRenderingCreateInfo rci = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, 1, &g_sfmt};
-        VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &rci, 0, 2, ss, &vi, &ia, NULL, &vs, &rs, &ms, NULL, &cbs, &dy, g_cas.layout, VK_NULL_HANDLE};
+        VkRenderPass crp = V.has_dynrender ? VK_NULL_HANDLE : cas_rp(0);
+        if (!V.has_dynrender && !crp) {
+            if (vm) vkDestroyShaderModule(V.dev, vm, NULL);
+            if (fm) vkDestroyShaderModule(V.dev, fm, NULL);
+            return 0;
+        }
+        VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, crp ? NULL : &rci, 0, 2, ss, &vi, &ia, NULL, &vs, &rs, &ms, NULL, &cbs, &dy, g_cas.layout, crp};
         for (int m = 0; m < 3 && !r; m++) {
             spec_val = m;
             r = vkCreateGraphicsPipelines(V.dev, V.pcache, 1, &ci, NULL, &g_cas.pipe[m]);
@@ -255,7 +301,7 @@ static int swap_make(void) {
     if (g_sfmt != g_want) VKRED_ONCE(95, "the surface offers no format %d for the window texture: its picture is %s", g_want, g_want == VK_FORMAT_R8G8B8A8_SRGB ? "darker" : "lighter");
     g_sext = (VkExtent2D){(uint32_t)ANativeWindow_getWidth(w), (uint32_t)ANativeWindow_getHeight(w)};   // the window as it is now; Android's compositor rotates (identity transform)
     if (!g_sext.width || !g_sext.height) g_sext = caps.currentExtent;
-    uint32_t want_n = 4;
+    uint32_t want_n = vk_sys_ram_mb() <= 6656 ? 3 : 4;
     { const char *e = getenv("DM_VK_SWAP_IMAGES"); int v = e && *e ? atoi(e) : 0; if (v >= 2 && v <= 8) want_n = (uint32_t)v; }
     uint32_t n = caps.minImageCount < want_n ? want_n : caps.minImageCount; if (caps.maxImageCount && n > caps.maxImageCount) n = caps.maxImageCount; if (n > 8) n = 8;
     int want = 1; { const char *e = getenv("DM_VK_PRETRANSFORM"); if (e && *e) want = atoi(e) != 0; }
@@ -266,7 +312,8 @@ static int swap_make(void) {
         for (uint32_t i = 0; i < npm; i++) if (pm[i] == VK_PRESENT_MODE_MAILBOX_KHR) { pmode = VK_PRESENT_MODE_MAILBOX_KHR; break; }
     } }
     VkSurfaceTransformFlagBitsKHR turn = (VkSurfaceTransformFlagBitsKHR)(caps.currentTransform & (VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR | VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR));
-    g_pre = want && turn && (caps.supportedTransforms & turn) && V.has_dynrender && (cas_enabled() || rot_setup()) ? turn : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    int can_pre = (cas_enabled() && cas_setup()) || (V.has_dynrender && rot_setup());
+    g_pre = want && turn && (caps.supportedTransforms & turn) && can_pre ? turn : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     g_next = g_pre == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ? g_sext : (VkExtent2D){g_sext.height, g_sext.width};
     VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, NULL, 0, g_surf, n, g_sfmt, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, g_next, 1,
         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, g_pre,
@@ -1070,23 +1117,30 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
     }
     double s = fmin((double)g_sext.width / cw, (double)g_sext.height / ch); int dw = (int)(cw * s), dh = (int)(ch * s), dx = ((int)g_sext.width - dw) / 2, dy = ((int)g_sext.height - dh) / 2;
     vk_pic_set((float)dx / g_sext.width, (float)dy / g_sext.height, (float)dw / g_sext.width, (float)dh / g_sext.height);
-    vk_img_barrier_all(cb);   // after everything submitted before on this queue
     int external = dm_external_active();
     int ovm = external ? 0 : dm_overlay_visible(), menu = external ? -1 : dm_menu_state(), fps = dm_overlay_fps();
     int want_ov = (ovm || menu >= 0 || fps);
-    int use_cas = cas_enabled() && V.has_dynrender && im->img && (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT) &&
+    int use_cas = cas_enabled() && im->img && (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT) &&
                   im->vtype == VK_IMAGE_VIEW_TYPE_2D && im->samples == 1 && cas_setup();
+    int direct_rot = 0;
+    VkImage out_img = VK_NULL_HANDLE;
+    VkImageView out_view = VK_NULL_HANDLE;
+    VkExtent2D out_ext = g_sext;
+    VkFramebuffer cfb = VK_NULL_HANDLE;
+    if (use_cas) {
+        direct_rot = turned;
+        out_img = direct_rot ? g_simg[idx] : tgt;
+        out_view = direct_rot ? g_sview[idx] : tview;
+        out_ext = direct_rot ? g_next : g_sext;
+        if (!V.has_dynrender && !(cfb = cas_fb(idx, out_view, out_ext))) use_cas = 0;
+    }
+    vk_barrier_present(cb, use_cas);   // after everything submitted before on this queue
     if (use_cas && !im->full) {
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, im->img, VK_IMAGE_VIEW_TYPE_2D, im->fmt, {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
         if (vkCreateImageView(V.dev, &vi, NULL, &im->full) != VK_SUCCESS) { im->full = VK_NULL_HANDLE; use_cas = 0; }
     }
-    int direct_rot = 0;
     VkImageLayout lay;
     if (use_cas) {
-        direct_rot = turned;
-        VkImage out_img = direct_rot ? g_simg[idx] : tgt;
-        VkImageView out_view = direct_rot ? g_sview[idx] : tview;
-        VkExtent2D out_ext = direct_rot ? g_next : g_sext;
         int has_ov = want_ov && overlay_ready(cb, k, menu);
         if (im->layout == VK_IMAGE_LAYOUT_UNDEFINED) {
             barrier_stage(cb, im->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
@@ -1104,7 +1158,13 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
         int fsr_idx = sharp <= 0.0f ? 0 : (cw < dw || ch < dh) ? 2 : 1;
         float fsr_mode = (float)fsr_idx;
         float rot_flag = direct_rot ? (g_pre == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? 1.0f : -1.0f) : 0.0f;
-        vkCmdBeginRendering(cb, &ri);
+        if (V.has_dynrender) {
+            vkCmdBeginRendering(cb, &ri);
+        } else {
+            VkClearValue cv = {.color = {{0, 0, 0, 1}}};
+            VkRenderPassBeginInfo rbi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, cas_rp(borders), cfb, {{0, 0}, out_ext}, borders ? 1u : 0u, borders ? &cv : NULL};
+            vkCmdBeginRenderPass(cb, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+        }
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_cas.pipe[fsr_idx]);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_cas.layout, 0, 1, &g_cas.set[k], 0, NULL);
         VkViewport cvp = {0, 0, (float)out_ext.width, (float)out_ext.height, 0, 1};
@@ -1132,7 +1192,7 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
             ov_render(cb, ovm, menu, fps);
             g_ov_rot = 0.0f;
         }
-        vkCmdEndRendering(cb);
+        if (V.has_dynrender) vkCmdEndRendering(cb); else vkCmdEndRenderPass(cb);
         lay = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     } else {
         if (turned && !g_rot.img && !rot_setup()) {

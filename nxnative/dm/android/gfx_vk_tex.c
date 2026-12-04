@@ -296,6 +296,7 @@ static vkimg_t *img_new(const tex_t *t, const vkfmt_t *f) {
     VkDeviceSize moff;
     if (!(im->mem = vk_image_memory(&req, vk_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT), &moff, &im->sub))) {
         VKRED_ONCE(11, "image memory allocation failed (%llu bytes)", (unsigned long long)req.size); vkDestroyImage(V.dev, im->img, NULL); free(im); return NULL; }
+    im->gpu_bytes = req.size;
     VKCHK(vkBindImageMemory(V.dev, im->img, im->mem, moff));
     im->layout = VK_IMAGE_LAYOUT_UNDEFINED;
     return im;
@@ -413,7 +414,7 @@ extern uint64_t g_tex_frame;   // presents so far, for the packaged textures' la
 enum { EVICT_KEEP = 60 };
 static uint64_t g_img_n, g_img_bytes, g_img_evicted;   // live images and their bytes, images evicted so far (vk_tex_sweep's line)
 static void img_drop(vkimg_t *im) { if (im->bc_draw) { vkimg_t *d = im->bc_draw; vk_lrz_forget(d); vk_tex_view_drop_all(d); if (d->sub) vk_defer_free_image_sub(d->img, d->sub); else vk_defer_free_image(d->img, d->mem); free(d); }
-    vk_lrz_forget(im); if (im->lin_mem) nvn_dirty_release(im->lin_mem, im->lin_len); if (im->packaged && !im->pkg_released && im->pkg_mem) nvn_dirty_release(im->pkg_mem, im->pkg_len); g_img_n--; g_img_bytes -= im->size > 0 ? (uint64_t)im->size : 0; alias_unlink(im); vk_tex_view_drop_all(im); if (im->sub) vk_defer_free_image_sub(im->img, im->sub); else vk_defer_free_image(im->img, im->mem); free(im); }
+    vk_lrz_forget(im); if (im->lin_mem) nvn_dirty_release(im->lin_mem, im->lin_len); if (im->packaged && !im->pkg_released && im->pkg_mem) nvn_dirty_release(im->pkg_mem, im->pkg_len); g_img_n--; g_img_bytes -= im->gpu_bytes ? im->gpu_bytes : (im->size > 0 ? (uint64_t)im->size : 0); alias_unlink(im); vk_tex_view_drop_all(im); if (im->sub) vk_defer_free_image_sub(im->img, im->sub); else vk_defer_free_image(im->img, im->mem); free(im); }
 static void evict_overlaps(uint64_t pool, int64_t off, int64_t size) {
     akey ks[64]; int n = 0;
     for (uint32_t i = 0; i < g_by_key.cap && n < 64; i++) {
@@ -445,7 +446,7 @@ static vkimg_t *vk_tex_(const tex_t *t) {
         if (keyed) evict_overlaps(k.pool, t->off, (int64_t)t->L.size);
         im = img_new(t, vk_fmt(k.d.format)); if (!im) { pthread_mutex_unlock(&g_img_mu); return NULL; }
         if (k.family) im->family_formats = texture_family_bit(t->d.format);
-        im->pool = k.pool; im->off = t->off; im->size = (int64_t)t->L.size; im->flags = t->d.flags; g_img_n++; g_img_bytes += t->L.size;
+        im->pool = k.pool; im->off = t->off; im->size = (int64_t)t->L.size; im->flags = t->d.flags; g_img_n++; g_img_bytes += im->gpu_bytes ? im->gpu_bytes : t->L.size;
         if (keyed) { alias_link(im); nvn_hm_put(&g_by_key, &k, im); } else nvn_hm_put(&g_by_serial, &t->serial, im);
     }
     im->used = g_tex_frame;
@@ -514,11 +515,15 @@ void vk_tex_sweep(void) {
         }
     }
     uint64_t cold_ev = 0, cold_bytes = 0;
-    if (g_img_bytes > (512ull << 20)) {
+    uint64_t ram_mb = vk_sys_ram_mb();
+    uint64_t trig_bytes = ram_mb <= 4608ull ? (256ull << 20) : ram_mb <= 6656ull ? (384ull << 20) : (512ull << 20);
+    uint64_t tgt_bytes  = ram_mb <= 4608ull ? (192ull << 20) : ram_mb <= 6656ull ? (288ull << 20) : (448ull << 20);
+    uint64_t cold_idle  = ram_mb <= 4608ull ? 900ull : ram_mb <= 6656ull ? 1200ull : (uint64_t)PKG_IDLE;
+    if (g_img_bytes > trig_bytes) {
         evict_ent *ev = NULL; size_t nev = 0, ecap = 0;
         for (uint32_t i = 0; i < g_by_key.cap; i++) {
             vkimg_t *im = g_by_key.vals[i];
-            if (!im || !im->packaged || im->gpu_w || im->wseq || im->novl || g_tex_frame <= im->used || g_tex_frame - im->used < PKG_IDLE) continue;
+            if (!im || !im->packaged || im->gpu_w || im->wseq || im->novl || g_tex_frame <= im->used || g_tex_frame - im->used < cold_idle) continue;
             if (nev == ecap) { ecap = ecap ? ecap * 2 : 512; evict_ent *nw = realloc(ev, ecap * sizeof *ev); if (!nw) break; ev = nw; }
             ev[nev].used = im->used;
             memcpy(&ev[nev].k, g_by_key.keys + (size_t)i * g_by_key.klen, sizeof(akey));
@@ -526,10 +531,10 @@ void vk_tex_sweep(void) {
         }
         if (nev) {
             qsort(ev, nev, sizeof *ev, evict_ent_cmp);
-            for (size_t i = 0; i < nev && g_img_bytes > (448ull << 20) && cold_ev < 256; i++) {
+            for (size_t i = 0; i < nev && g_img_bytes > tgt_bytes && cold_ev < 256; i++) {
                 vkimg_t *o = nvn_hm_get(&g_by_key, &ev[i].k);
                 if (!o || !o->packaged || o->gpu_w || o->wseq || o->novl) continue;
-                uint64_t sz = o->size > 0 ? (uint64_t)o->size : 0;
+                uint64_t sz = o->gpu_bytes ? o->gpu_bytes : (o->size > 0 ? (uint64_t)o->size : 0);
                 nvn_hm_del(&g_by_key, &ev[i].k);
                 img_drop(o);
                 g_img_evicted++;
@@ -590,7 +595,7 @@ static int lin_copy(vkimg_t *im, const tex_t *t, const vkfmt_t *f) {   // 1 = th
     VkCommandBuffer cb = vk_upload_cmd();
     if (im->lin_gen == g_up_gen) return 1;
     im->lin_gen = g_up_gen;
-    vk_img_barrier_all(cb);   // after the reads of earlier submissions
+    vk_barrier_transfer_before(cb);   // after the reads of earlier submissions
     if (im->layout != VK_IMAGE_LAYOUT_GENERAL) vk_tex_prepare(cb, im);
     VkBufferImageCopy r = {o, (uint32_t)(stride / f->bpb), 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {im->w, im->h, 1}};
     vkCmdCopyBufferToImage(cb, b, im->img, VK_IMAGE_LAYOUT_GENERAL, 1, &r);

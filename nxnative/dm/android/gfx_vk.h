@@ -97,6 +97,7 @@ void vk_persist_pool_mark_used(void);
 int vk_persist_pool_rotate(void);
 VkDescriptorSet vk_alloc_persist_set(VkDescriptorSetLayout l);
 int vk_pdrv_get(const void *data, size_t n, uint64_t h, VkBuffer *buf, VkDeviceSize *off);
+uint64_t vk_sys_ram_mb(void);
 extern uint64_t g_tex_gen, g_view_drop_gen, g_pkg_rel_gen;
 uint64_t vk_fence_done(void);   // the highest submission fence the GPU has completed
 
@@ -110,6 +111,7 @@ struct vkimg {
     VkImageUsageFlags usage; VkImageCreateFlags cflags;   // as created (an imageless framebuffer names them)
     VkImage img; VkDeviceMemory mem; void *sub; VkFormat fmt; VkImageViewType vtype; VkImageAspectFlags aspect;
     uint32_t w, h, d, layers, levels, samples; int target, nvn_format;
+    uint64_t gpu_bytes;
     VkImageLayout layout;           // version 1 keeps every image in GENERAL after its first use
     uint8_t family_formats, family_closed;   // logical family members already shared; packaged metadata prevents adding new formats
     int packaged;                   // filled from guest memory (deswizzled upload), re-uploaded when its pages change
@@ -164,6 +166,10 @@ void vk_barrier_gfx_pass_end(VkCommandBuffer cb);
 void vk_barrier_gfx_pass_end_ex(VkCommandBuffer cb, int wmem);
 void vk_barrier_compute_before(VkCommandBuffer cb, int indirect);
 void vk_barrier_compute_after(VkCommandBuffer cb);
+void vk_barrier_transfer_before(VkCommandBuffer cb);
+void vk_barrier_transfer_after(VkCommandBuffer cb);
+void vk_barrier_upload(VkCommandBuffer cb);
+void vk_barrier_present(VkCommandBuffer cb, int use_cas);
 void vk_barrier_dirty(void);
 void vk_img_barrier_lrz(VkCommandBuffer cb, int write);
 extern int g_vk_nubd, g_vk_readback_ranges;

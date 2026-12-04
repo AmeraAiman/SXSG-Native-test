@@ -43,7 +43,7 @@ typedef struct APerformanceHintManager APerformanceHintManager;
 typedef struct APerformanceHintSession APerformanceHintSession;
 typedef struct AWorkDuration AWorkDuration;
 
-static int mock_soc = -1000, mock_bat = -1000, mock_prog = 0;
+static int mock_soc = -1000, mock_bat = -1000, mock_tstat = -1, mock_prog = 0;
 static int64_t mock_now = 1000000000ll;
 static int64_t last_target = -1, last_total = -1, last_cpu = -1, last_gpu = -1;
 static int update_calls = 0;
@@ -68,23 +68,25 @@ static int mock_increase(APerformanceHintSession *s, bool c, bool g, const char 
 static struct {
     int (*update)(APerformanceHintSession *, int64_t);
     int (*report)(APerformanceHintSession *, int64_t);
+    int (*set_threads)(APerformanceHintSession *, const int32_t *, size_t);
     int (*report2)(APerformanceHintSession *, AWorkDuration *);
     void (*wd_start)(AWorkDuration *, int64_t);
     void (*wd_total)(AWorkDuration *, int64_t);
     void (*wd_cpu)(AWorkDuration *, int64_t);
     void (*wd_gpu)(AWorkDuration *, int64_t);
     int (*increase)(APerformanceHintSession *, bool, bool, const char *);
-} H = { mock_update, mock_report, mock_report2, mock_wd_start, mock_wd_total, mock_wd_cpu, mock_wd_gpu, mock_increase };
+} H = { mock_update, mock_report, NULL, mock_report2, mock_wd_start, mock_wd_total, mock_wd_cpu, mock_wd_gpu, mock_increase };
 
 static APerformanceHintSession *g_hint = (APerformanceHintSession *)1;
 static AWorkDuration *g_wd = (AWorkDuration *)1;
 static int64_t g_hint_target = 0;
 static int64_t g_gpu_mean = 0;
 static uint64_t g_game_period = 0;
-static int g_soc_c = -1000, g_bat_c = -1000;
+static int g_soc_c = -1000, g_bat_c = -1000, g_therm_status = -1;
 static int64_t g_temp_ts = -10000000000ll;
 
 static void dm_android_temps(int *soc, int *bat) { *soc = mock_soc; *bat = mock_bat; }
+static int dm_android_thermal_status(void) { return mock_tstat; }
 static int dm_program_index(void) { return mock_prog; }
 static int64_t perf_now(void) { return mock_now; }
 static int shown_late(void);
@@ -438,6 +440,171 @@ int main(void) {
                     self.assertEqual(vr.returncode, 0, vr.stdout + vr.stderr)
                     checked += 1
                 self.assertEqual(checked, 2)
+
+
+class TestOpt30OlderPhonesAndBarriers(unittest.TestCase):
+    def test_no_adpf_and_athermal_status_fallback(self):
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        src = PERF_SRC.read_text(encoding='utf-8')
+        body = csrc.between(
+            src,
+            'static int64_t g_work_start;',
+            '// This is game content with a controllable frame rate',
+        )
+        harness = r'''
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef struct APerformanceHintManager APerformanceHintManager;
+typedef struct APerformanceHintSession APerformanceHintSession;
+typedef struct AWorkDuration AWorkDuration;
+
+static int mock_soc = -1000, mock_bat = -1000, mock_tstat = -1, mock_prog = 0;
+static int64_t mock_now = 1000000000ll;
+static int64_t last_target = -1, last_total = -1, last_cpu = -1, last_gpu = -1;
+
+static int mock_update(APerformanceHintSession *s, int64_t target) { (void)s; last_target = target; return 0; }
+static int mock_report(APerformanceHintSession *s, int64_t dur) { (void)s; last_total = dur; return 0; }
+static int mock_report2(APerformanceHintSession *s, AWorkDuration *w) { (void)s; (void)w; return 0; }
+static void mock_wd_start(AWorkDuration *w, int64_t v) { (void)w; (void)v; }
+static void mock_wd_total(AWorkDuration *w, int64_t v) { (void)w; last_total = v; }
+static void mock_wd_cpu(AWorkDuration *w, int64_t v) { (void)w; last_cpu = v; }
+static void mock_wd_gpu(AWorkDuration *w, int64_t v) { (void)w; last_gpu = v; }
+static int mock_increase(APerformanceHintSession *s, bool c, bool g, const char *n) { (void)s; (void)c; (void)g; (void)n; return 0; }
+
+static struct {
+    int (*update)(APerformanceHintSession *, int64_t);
+    int (*report)(APerformanceHintSession *, int64_t);
+    int (*set_threads)(APerformanceHintSession *, const int32_t *, size_t);
+    int (*report2)(APerformanceHintSession *, AWorkDuration *);
+    void (*wd_start)(AWorkDuration *, int64_t);
+    void (*wd_total)(AWorkDuration *, int64_t);
+    void (*wd_cpu)(AWorkDuration *, int64_t);
+    void (*wd_gpu)(AWorkDuration *, int64_t);
+    int (*increase)(APerformanceHintSession *, bool, bool, const char *);
+} H = { mock_update, mock_report, NULL, mock_report2, mock_wd_start, mock_wd_total, mock_wd_cpu, mock_wd_gpu, mock_increase };
+
+static APerformanceHintSession *g_hint = NULL;
+static AWorkDuration *g_wd = (AWorkDuration *)1;
+static int64_t g_hint_target = 0;
+static int64_t g_gpu_mean = 0;
+static uint64_t g_game_period = 0;
+static int g_soc_c = -1000, g_bat_c = -1000, g_therm_status = -1;
+static int64_t g_temp_ts = -10000000000ll;
+
+static void dm_android_temps(int *soc, int *bat) { *soc = mock_soc; *bat = mock_bat; }
+static int dm_android_thermal_status(void) { return mock_tstat; }
+static int dm_program_index(void) { return mock_prog; }
+static int64_t perf_now(void) { return mock_now; }
+static int shown_late(void);
+static void gpu_turbo(void) {}
+static void hint_init(int64_t p) { if (g_hint && !g_hint_target) g_hint_target = p; }
+static void hint_threads_scan(int32_t self) { (void)self; }
+#define LOG(...) do { if (0) printf(__VA_ARGS__); } while (0)
+''' + csrc.PACING_INCLUDE + body + r'''
+static void step_all(int soc, int bat, int ts, int64_t p) {
+    mock_soc = soc; mock_bat = bat; mock_tstat = ts;
+    g_game_period = (uint64_t)p;
+    mock_now += 3000000000ll;
+    dm_perf_frame((double)p / 1e9 + 1e-12);
+}
+
+int main(void) {
+    setenv("DM_THERMAL_PACE", "1", 1);
+    setenv("DM_ADAPTIVE_FPS", "0", 1);
+    atomic_store(&g_adapt, 0);
+    int64_t p120 = 8333333ll, p60 = 16666667ll;
+
+    // 1. Android 10-12 (g_hint == NULL): thermal pacing still protects SoC using AThermalStatus alone
+    g_hint = NULL;
+    step_all(-1000, -1000, 0, p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == (uint64_t)p120);
+    step_all(-1000, -1000, 2, p120); // MODERATE -> 60 fps
+    assert(dm_present_period_adapt((uint64_t)p120) == 16666667ull);
+    step_all(-1000, -1000, 3, p120); // SEVERE -> 40 fps
+    assert(dm_present_period_adapt((uint64_t)p120) == 25000000ull);
+    step_all(-1000, -1000, 4, p120); // CRITICAL -> 30 fps
+    assert(dm_present_period_adapt((uint64_t)p120) == 33333333ull);
+    step_all(-1000, -1000, 2, p120); // <4 drops 30->40, <3 drops 40->60
+    assert(dm_present_period_adapt((uint64_t)p120) == 25000000ull);
+    step_all(-1000, -1000, 1, p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == 16666667ull);
+    step_all(-1000, -1000, 0, p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == (uint64_t)p120);
+
+    // 2. Android 10-12 (g_hint == NULL) with kernel SoC temps also drives DM_THERMAL_PACE
+    step_all(78, 36, -1, p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == 16666667ull);
+    step_all(55, 35, -1, p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == (uint64_t)p120);
+
+    // 3. SELinux-blocked sysfs (soc=-1000, bat=-1000) with ADPF active uses AThermalStatus for tiers & clamps
+    g_hint = (APerformanceHintSession *)1;
+    g_hint_target = p60;
+    step_all(-1000, -1000, 1, p60); // LIGHT -> tier 1 (115%)
+    assert(g_hint_target == p60 * 115 / 100);
+    assert(g_therm_status == 1);
+    g_frame_gpu = p60 * 2;
+    hint_report(p60, 0, 0, mock_now, p60);
+    assert(last_gpu <= p60 * 88 / 100); // hot_lo triggered by AThermalStatus >= 1
+    step_all(-1000, -1000, 2, p60); // MODERATE -> tier 2 (135%)
+    assert(g_hint_target == p60 * 135 / 100);
+    step_all(-1000, -1000, 3, p60); // SEVERE -> tier 3 (160%)
+    assert(g_hint_target == p60 * 160 / 100);
+    step_all(-1000, -1000, 0, p60);
+    step_all(-1000, -1000, 0, p60);
+    step_all(-1000, -1000, 0, p60);
+    assert(g_hint_target == p60);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt30_older_') as tmp:
+            c = Path(tmp) / 'older.c'
+            exe = Path(tmp) / 'older'
+            c.write_text(harness, encoding='utf-8')
+            csrc.pacing_files(tmp)
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I' + tmp, str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_vulkan11_cas_narrow_barriers_and_low_ram_budgets(self):
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        self.assertIn('AThermal_getCurrentThermalStatus', front_src)
+        self.assertIn('dm_android_thermal_status', front_src)
+        self.assertIn('zone_is_soc', front_src)
+
+        pres_src = (ROOT / 'nxnative/dm/android/gfx_vk_present.c').read_text(encoding='utf-8')
+        self.assertIn('cas_rp', pres_src)
+        self.assertIn('cas_fb', pres_src)
+        self.assertIn('cas_fb_drop()', pres_src)
+        self.assertIn('vk_barrier_present(cb, use_cas)', pres_src)
+        self.assertIn('vk_sys_ram_mb() <= 6656 ? 3 : 4', pres_src)
+
+        core_src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
+        self.assertIn('vk_sys_ram_mb', core_src)
+        self.assertIn('zcf_max_bytes', core_src)
+        self.assertIn('if (empty_same > 1)', core_src)
+        self.assertIn('vk_barrier_transfer_before', core_src)
+        self.assertIn('vk_barrier_transfer_after', core_src)
+        self.assertIn('vk_barrier_upload', core_src)
+
+        copies_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_copies.inc').read_text(encoding='utf-8')
+        self.assertNotIn('vk_img_barrier_all', copies_src)
+        self.assertIn('vk_barrier_transfer_before(cb)', copies_src)
+        self.assertIn('vk_barrier_transfer_after(cb)', copies_src)
+
+        tex_src = (ROOT / 'nxnative/dm/android/gfx_vk_tex.c').read_text(encoding='utf-8')
+        self.assertIn('im->gpu_bytes = req.size;', tex_src)
+        self.assertIn('ram_mb <= 4608ull', tex_src)
 
 
 class TestOpt28SxsgDefaults(unittest.TestCase):

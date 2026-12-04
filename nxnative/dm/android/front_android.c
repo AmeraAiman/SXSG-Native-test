@@ -861,21 +861,45 @@ static void *pad_watch(void *a) {
 // ---- temperatures for the frame rate counter (gfx_vk_present.c ov_fps): read every 2 s while the counter is shown ----
 // Battery: the sticky ACTION_BATTERY_CHANGED intent's "temperature" (tenths of a degree), which any app may read. Chip: the hottest of the kernel's
 // thermal zones whose type starts with "cpu" or "gpu" and whose temp file the app may read (SELinux keeps them from apps on some phones: then none).
-static _Atomic int g_temp_soc = -1000, g_temp_bat = -1000;   // whole degrees C; -1000 = not known
+static _Atomic int g_temp_soc = -1000, g_temp_bat = -1000, g_temp_status = -1;   // whole degrees C (-1000 = unknown), AThermalStatus (-1 = unknown)
 static _Atomic int64_t g_temp_want;                           // when the counter last asked (CLOCK_MONOTONIC ns)
 void dm_android_temps(int *soc, int *bat) { atomic_store(&g_temp_want, mono_ns()); *soc = atomic_load(&g_temp_soc); *bat = atomic_load(&g_temp_bat); }
+int dm_android_thermal_status(void) { atomic_store(&g_temp_want, mono_ns()); return atomic_load(&g_temp_status); }
+static int zone_is_soc(const char *t) {
+    char lt[48]; size_t i = 0;
+    for (; t[i] && i + 1 < sizeof lt; i++) { char c = t[i]; lt[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 'a' - 'A') : c; }
+    lt[i] = 0;
+    if (strstr(lt, "trip")) return 0;
+    if (!strncmp(lt, "cpu", 3) || !strncmp(lt, "gpu", 3)) return 1;
+    if (strstr(lt, "bat") || strstr(lt, "chg") || strstr(lt, "usb") || strstr(lt, "wifi") ||
+        strstr(lt, "modem") || strstr(lt, "flash") || strstr(lt, "pmic")) return 0;
+    return strstr(lt, "cpu") || strstr(lt, "gpu") || strstr(lt, "soc") || strstr(lt, "mtktscpu") ||
+           strstr(lt, "tsens") || strstr(lt, "g3d") || strstr(lt, "big") || strstr(lt, "little") ||
+           strstr(lt, "cluster") || strstr(lt, "ap_ntc") != NULL;
+}
 static void *temp_watch(void *a) {
     JavaVM *vm = a; JNIEnv *E = NULL; pthread_setname_np(pthread_self(), "tempwatch");
     char zones[64][64]; int nz = 0;
     for (int i = 0; i < 200 && nz < 64; i++) {   // the chip's zones the app can read
         char p[96], t[48] = {0}; snprintf(p, sizeof p, "/sys/class/thermal/thermal_zone%d/type", i); FILE *f = fopen(p, "r"); if (!f) { if (errno == ENOENT) break; continue; }
         if (!fgets(t, sizeof t, f)) t[0] = 0; fclose(f);
-        if (strncmp(t, "cpu", 3) && strncmp(t, "gpu", 3)) continue;
-        if (strstr(t, "trip")) continue;   // a trip point's limit, not a sensor (Galaxy Z Fold: cpu-hw-trip-0 always 105000)
+        if (!zone_is_soc(t)) continue;
         snprintf(p, sizeof p, "/sys/class/thermal/thermal_zone%d/mode", i); f = fopen(p, "r");
         if (f) { char m[16] = {0}; if (!fgets(m, sizeof m, f)) m[0] = 0; fclose(f); if (!strncmp(m, "disabled", 8)) continue; }   // a zone the kernel does not poll
         snprintf(p, sizeof p, "/sys/class/thermal/thermal_zone%d/temp", i); f = fopen(p, "r"); if (!f) continue; long v; int ok = fscanf(f, "%ld", &v) == 1; fclose(f);
         if (ok) snprintf(zones[nz++], sizeof zones[0], "%s", p);
+    }
+    typedef struct AThermalManager AThermalManager;
+    AThermalManager *tm = NULL;
+    void (*fn_rel)(AThermalManager *) = NULL;
+    int32_t (*fn_get_status)(AThermalManager *) = NULL;
+    void *lib_a = dlopen("libandroid.so", RTLD_NOW);
+    if (lib_a) {
+        AThermalManager *(*fn_acq)(void) = (AThermalManager *(*)(void))dlsym(lib_a, "AThermal_acquireManager");
+        fn_rel = (void (*)(AThermalManager *))dlsym(lib_a, "AThermal_releaseManager");
+        fn_get_status = (int32_t (*)(AThermalManager *))dlsym(lib_a, "AThermal_getCurrentThermalStatus");
+        if (fn_acq && fn_get_status) tm = fn_acq();
+        if (!tm && !fn_get_status) dlclose(lib_a);
     }
     jobject filter = NULL; jmethodID mReg = NULL, mInt = NULL;
     if ((*vm)->AttachCurrentThread(vm, &E, NULL) == JNI_OK) {
@@ -887,14 +911,16 @@ static void *temp_watch(void *a) {
         jclass cI = (*E)->FindClass(E, "android/content/Intent"); mInt = cI ? (*E)->GetMethodID(E, cI, "getIntExtra", "(Ljava/lang/String;I)I") : NULL;
         if (jx(E)) mReg = NULL;
     }
-    LOG("[perf] temperatures for the counter: %d chip zones readable, battery %s", nz, filter && mReg && mInt ? "from the battery intent" : "not readable");
-    if (!nz && !(filter && mReg && mInt)) return NULL;
+    LOG("[perf] temperatures for the counter: %d chip zones readable, battery %s, AThermal %s", nz,
+        filter && mReg && mInt ? "from the battery intent" : "not readable", (tm && fn_get_status) ? "available" : "unavailable");
+    if (!nz && !(filter && mReg && mInt) && !(tm && fn_get_status)) { if (tm && fn_rel) fn_rel(tm); return NULL; }
     for (;;) {
         struct timespec d = {2, 0}; nanosleep(&d, NULL);
         if (mono_ns() - atomic_load(&g_temp_want) > 5000000000ll) continue;   // the counter is off
         long hi = -1000000;
         for (int i = 0; i < nz; i++) { FILE *f = fopen(zones[i], "r"); long v; if (f) { if (fscanf(f, "%ld", &v) == 1) { if (v > 1000) v /= 1000; if (v > hi && v < 200) hi = v; } fclose(f); } }   // millidegrees on most kernels
         if (nz) atomic_store(&g_temp_soc, hi > -1000000 ? (int)hi : -1000);
+        if (tm && fn_get_status) atomic_store(&g_temp_status, (int)fn_get_status(tm));
         if (filter && mReg && mInt) {
             jobject in = (*E)->CallObjectMethod(E, g_act->clazz, mReg, NULL, filter); jstring k = (*E)->NewStringUTF(E, "temperature");
             jint t = in && k && !jx(E) ? (*E)->CallIntMethod(E, in, mInt, k, -10000) : -10000; if (jx(E)) t = -10000;
@@ -902,6 +928,7 @@ static void *temp_watch(void *a) {
             if (in) (*E)->DeleteLocalRef(E, in); if (k) (*E)->DeleteLocalRef(E, k);
         }
     }
+    if (tm && fn_rel) fn_rel(tm);
     return NULL;
 }
 

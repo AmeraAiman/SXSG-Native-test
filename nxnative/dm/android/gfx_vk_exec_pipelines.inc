@@ -152,6 +152,7 @@ static void pipe_record(const pkey *k) {   // (under g_pipe_mu: only queued here
     pthread_cond_signal(&g_precq_cv); pthread_mutex_unlock(&g_precq_mu);
 }
 extern __attribute__((weak)) void dm_android_temps(int *soc, int *bat);
+extern __attribute__((weak)) int dm_android_thermal_status(void);
 static pkey *g_pw; static size_t g_pw_n; static volatile size_t g_pw_next, g_pw_done;
 static void *prewarm_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk prewarm");
@@ -172,11 +173,11 @@ static void *prewarm_thread(void *arg) {
         pthread_mutex_unlock(&g_pipe_mu);
         size_t d = __atomic_add_fetch(&g_pw_done, 1, __ATOMIC_RELAXED);
         if (d == g_pw_n || d % 500 == 0) VKLOG("prewarm: %zu of %zu pipelines", d, g_pw_n);
-        if ((d & 7u) == 0 && dm_android_temps) {
-            int soc = -1000, bat = -1000;
-            dm_android_temps(&soc, &bat);
-            if (soc >= 78 || bat >= 41) { struct timespec ts = {0, 40000000}; nanosleep(&ts, NULL); }
-            else if (soc >= 70 || bat >= 39) { struct timespec ts = {0, 12000000}; nanosleep(&ts, NULL); }
+        if ((d & 7u) == 0 && (dm_android_temps || dm_android_thermal_status)) {
+            int soc = -1000, bat = -1000, ts = dm_android_thermal_status ? dm_android_thermal_status() : -1;
+            if (dm_android_temps) dm_android_temps(&soc, &bat);
+            if (soc >= 78 || bat >= 41 || ts >= 3) { struct timespec sl = {0, 40000000}; nanosleep(&sl, NULL); }
+            else if (soc >= 70 || bat >= 39 || ts >= 2) { struct timespec sl = {0, 12000000}; nanosleep(&sl, NULL); }
         }
     }
     return NULL;
@@ -199,7 +200,7 @@ static void prewarm_start(void) {
     g_prec = fopen(path, "wb"); if (g_prec) { fwrite(hdr, sizeof hdr, 1, g_prec); if (g_pw_n) fwrite(g_pw, sizeof(pkey), g_pw_n, g_prec); fflush(g_prec); }
     if (!g_pw_n || getenv("DM_VK_NOPREWARM")) { VKLOG("prewarm: %zu pipelines recorded%s", g_pw_n, g_pw_n ? ", off (DM_VK_NOPREWARM)" : ""); return; }
     long nc = sysconf(_SC_NPROCESSORS_ONLN);
-    int nt = nc >= 8 ? 2 : 1;
+    int nt = (nc >= 8 && vk_sys_ram_mb() > 6656) ? 2 : 1;
     const char *pte = getenv("DM_VK_PREWARM_THREADS");
     if (pte && atoi(pte) > 0) nt = atoi(pte) > 4 ? 4 : atoi(pte);
     VKLOG("prewarm: %zu recorded pipelines on %d threads", g_pw_n, nt);
