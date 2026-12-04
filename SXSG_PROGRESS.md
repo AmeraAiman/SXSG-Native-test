@@ -133,12 +133,16 @@
   - **Compute FP16 (`DM_VK_FP16_CS`):** `spv_fp16_relax_ex(..., int is_cs)` в `gfx_vk_shader.c` и флаг `DM_VK_FP16_CS` в `settings.tsv` перевели ALU-арифметику 84 image-writing compute-шейдеров Shadow (включая `tiled_deferred_rendering.ncs`) на `RelaxedPrecision` / FP16 при защите BuiltIn (`26/27/28/29/41/4420`), Workgroup/SSBO, координат и `OpBitcast`.
   - **Узкие compute-барьеры, persistent `c0` и 6-vertex FSQ:** в `gfx_vk_core.c` + `gfx_vk_exec_xfb.inc` тяжёлый `vk_img_barrier_all` вокруг `dispatch()` заменён узкими `vk_barrier_compute_before()` / `vk_barrier_compute_after()` (`tl_bar_state == 4`), добавлено кольцо persistent `c0` UBO-буферов `vk_pdrv_get()` (256×4 KiB) для `drv_shared()` / `g_smemo` с динамическим смещением даже при наличии SSBO, а `try_fast_load()` в `gfx_vk_exec_draws.inc` расширен на 6-вершинные неиндексированные полноэкранные проходы.
   - **ADPF-бэкофф и термо-пейсинг `DM_THERMAL_PACE=1`:** в `perf_android.c` добавлен `hot_lo` GPU-clamp (`<= target * 88 / 100`), ужесточены `hot_mid` (`75%/55%/72%`), `hot_hi` (`55%/40%/55%`) и GPU-bound CPU cap `65%`, ограничен `H.increase` (`soc_lim=64`, `bat_lim=37`), и добавлен предохранительный термо-пейсинг `DM_THERMAL_PACE` с гистерезисом (`78/84/89 °C` -> `60/40/30 fps`, остывание `72/77/82 °C`).
-- [x] **Этап 13 (`opt30`, `versionCode=16` — Поддержка старых/бюджетных устройств, Android 10+ AThermal и узкие transfer/present-барьеры):**
+- [x] **Этап 13 (`opt31`, `versionCode=16` — Поддержка старых/бюджетных устройств, Android 10+ AThermal и узкие transfer/present-барьеры):**
   - **Android 10+ `AThermal` API и расширенный sysfs (`front_android.c`, `perf_android.c`, `gfx_vk_exec_pipelines.inc`):** добавлен `dm_android_thermal_status()` (динамическая загрузка `AThermal_acquireManager`/`AThermal_getCurrentThermalStatus` через `dlopen("libandroid.so")`, работает без root/sysfs под SELinux), расширен фильтр sysfs-зон (`soc`, `mtktscpu`, `tsens`, `g3d`, `big`, `little`, `cluster`, `ap_ntc` с исключением батареи/модема/trip), исправлен ранний `if (!g_hint) return;` в `dm_perf_frame()`, чтобы `DM_THERMAL_PACE=1` (и prewarm-паузы) работали на Android 10–12 без ADPF, а `hint_threads_scan()` пропускал обход `/proc/self/task` без `H.set_threads`.
   - **Vulkan 1.1 / 1.2 single-pass Pre-Rotation + CAS/FSR (`gfx_vk_present.c`):** для старых GPU/драйверов без `VK_KHR_dynamic_rendering` добавлены `cas_rp(clear)` и `cas_fb()`, что позволяет объединить CAS/FSR 1.0, прямую пре-ротацию (`g_pre`) и наложение оверлея в один render pass без отдельной рендер-цели поворота и без композиторского «CLIENT ROT_90».
   - **Узкие transfer/upload/present-барьеры (`gfx_vk_core.c`, `gfx_vk_exec_copies.inc`, `gfx_vk_tex.c`, `gfx_vk_present.c`):** добавлены состояние `tl_bar_state == 5` и `vk_barrier_transfer_before`/`vk_barrier_transfer_after`/`vk_barrier_upload`/`vk_barrier_present`; убраны глобальные `VK_PIPELINE_STAGE_ALL_COMMANDS_BIT` из `mtl_sub_copy`/`mtl_sub_fill`/`vk_ubd_land`/копий текстур/`lin_copy`/`present_window` и `vk_cmd_split_`/`mtl_sub_commit` upload-буферов, а пропущенные невалидные/self-копии больше не создают барьеры.
   - **RAM-лимиты для 4–6 ГБ устройств и учёт реального объёма GPU (`gfx_vk_core.c`, `gfx_vk_tex.c`, `gfx_vk_present.c`, `gfx_vk_exec_pipelines.inc`):** добавлен `vk_sys_ram_mb()`, масштабирующий лимит `zcf_max_bytes()` (`64/128/192/384 MiB`), `SCRATCH_BLOCK` (`4 MiB` при `<= 6.5 GiB` RAM), `IMG_BLOCK` (`16 MiB`), `want_n` swapchain-буферов (`3`), число потоков prewarm (`1`) и пороги вытеснения холодных текстур (`256/384/512 MiB`, idle `900/1200/1800` кадров) по фактическому `im->gpu_bytes` (учитывает 4–8× размер CPU-декодированных BC-текстур), плюс возврат лишних пустых `imgblk` блоков в ОС через `vkFreeMemory`.
-- [ ] **Этап 14 (Опционально):**
+- [x] **Этап 14 (`opt31`, `versionCode=17` — Redmi / Adreno 618: 10–20 FPS на 540p+FSR при холодном SoC):**
+  - **GPU turbo при отказе ADPF (`perf_android.c`, `front_android.c`, `android.tsv`, `nsp_extract_jni.c`):** при `ADPF session refused` `DM_GPU_TURBO=0` автоматически заменяется термо-защищённым `auto` (выкл. при SoC>=72 / bat>=39 / AThermal>=2, вкл. при <=64/<=37/0 и пропуске кадров); убран ложный выключатель `g_gpu_mean > 30 ms`; на mid/low SoC дефолт `auto`; `DM_VK_CB_DRAWS=0` вместо `128`.
+  - **Быстрый FSR на слабых GPU (`gfx_vk_present.c`, `DM_VK_FSR_EASU=auto`):** Adreno <650, Mali T/G5x/G6x/G71/72/76/77, PowerVR используют билинейный+RCAS (5 tap) вместо 12-tap EASU (было +7–8 мс/кадр).
+  - **FP16 для G-Buffer (`gfx_vk_shader.c`):** одноканальный `OpImageFetch` (глубина) остаётся FP32, многоканальные fetch'и не блокируют FP16: у `tiled_deferred_rendering` (25 мс/кадр на Adreno 618) доля FP16-операций 7.6% -> 24.5%.
+- [ ] **Этап 15 (Опционально):**
   - Перенести оффсеты Sonic Generations v0 (`cf18321e388fe490cdf35e548c70716f`) на Sonic v1 (`d91c67509c6aed8d949e33c6b1aee307`), подтягивать при необходимости обновления из `upstream`.
 
 ---
@@ -161,32 +165,32 @@
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 \
   --ndk /data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-  --release --adrenotools --out .work/shadow1080-opt30
+  --release --adrenotools --out .work/shadow1080-opt31
 ```
 
-### Сборка APK `opt30` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
+### Сборка APK `opt31` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/tools/pack_sxsg_apk.py \
-  --libdmhost .work/shadow1080-opt30/libdmhost.so \
-  --adrenotools-dir .work/shadow1080-opt30 \
+  --libdmhost .work/shadow1080-opt31/libdmhost.so \
+  --adrenotools-dir .work/shadow1080-opt31 \
   --sxmp .work/sxsg-opt24/sxsg_mods.bin \
   --shadow-shaders .work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv \
   --sonic-shaders .work/sxsg-sonic-input/01005EA01C0FC001_build/android/shaders.dmsv \
-  --version-code 16 \
-  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt30.apk
+  --version-code 17 \
+  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt31.apk
 ```
 
 ### Проверка целостности и подписи APK
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 /data/data/com.termux/files/home/Android/Sdk/build-tools/36.0.0/apksigner verify \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt30.apk
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt31.apk
 ```
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt30.apk /data/local/tmp/opt30.apk && chmod 644 /data/local/tmp/opt30.apk && pm install -r /data/local/tmp/opt30.apk && rm -f /data/local/tmp/opt30.apk'
+su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt31.apk /data/local/tmp/opt31.apk && chmod 644 /data/local/tmp/opt31.apk && pm install -r /data/local/tmp/opt31.apk && rm -f /data/local/tmp/opt31.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)

@@ -259,6 +259,7 @@ DM_VK_FLIPY	bool		debug	live	gfx_vk_exec.c	the old clip-space y convention (pict
 DM_VK_FP16	bool	1	profile	start	gfx_vk_shader.c	decorate safe fragment ALU instructions with RelaxedPrecision (FP16) on mobile GPUs (0 = full FP32)
 DM_VK_FP16_CS	bool	1	profile	start	gfx_vk_shader.c	decorate safe ALU instructions in image-writing compute shaders with RelaxedPrecision (FP16) (0 = full FP32)
 DM_VK_FRONT	int		debug	start	gfx_vk_exec.c	2`
+DM_VK_FSR_EASU	str	auto	profile	start	gfx_vk_present.c	"auto" (default), 1 (always 12-tap EASU+RCAS), or 0 (fast 5-tap bilinear+RCAS on present)
 DM_VK_GS_SPLIT	bool	0	profile	live	gfx_vk_exec.c	1 = split geometry-shader draws (gfx_vk_gs_split.c)
 DM_VK_LIN_BACK	bool		debug	live	gfx_vk_exec.c	what the GPU draws into a linear render target (NVN `LINEAR_RENDER_TARGET`) stays in the Vulkan image, as before (default: copied back to the texture's pool memory after the pass, so the CPU can read it; Super Mario Odyssey's ground fog reads its wave surface this way)
 DM_VK_LIST_AT	str		debug	?	gfx_vk_exec.c	DM_VK_LIST_AT=<present>: the pass list of every submission over two presents from there

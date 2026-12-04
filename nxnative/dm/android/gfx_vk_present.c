@@ -220,6 +220,46 @@ static float cas_sharp(void) {
     float s = strtof(e, NULL);
     return s < 0.0f ? 0.0f : s > 1.0f ? 1.0f : s;
 }
+static int cas_gpu_allow_easu(uint32_t vendor_id, uint32_t device_id, const char *name) {
+    if (vendor_id == 0x5143u || (name && strstr(name, "Adreno"))) {
+        if (vendor_id == 0x5143u && device_id >= 0x03000000u && device_id <= 0x09ffffffu) {
+            uint32_t gen = (device_id >> 24) & 0xffu, tier = (device_id >> 16) & 0xffu;
+            return !(gen < 6u || (gen == 6u && tier < 5u));
+        }
+        if (name) {
+            static const char *const slow_adreno[] = {"Adreno (TM) 5", "Adreno (TM) 60", "Adreno (TM) 61", "Adreno (TM) 62", "Adreno (TM) 63", "Adreno (TM) 64"};
+            for (size_t i = 0; i < sizeof slow_adreno / sizeof slow_adreno[0]; i++)
+                if (strstr(name, slow_adreno[i])) return 0;
+        }
+        return 1;
+    }
+    if (vendor_id == 0x13b5u || (name && strstr(name, "Mali-"))) {
+        if (name) {
+            static const char *const slow_mali[] = {"Mali-T", "Mali-G5", "Mali-G6", "Mali-G76", "Mali-G77"};
+            for (size_t i = 0; i < sizeof slow_mali / sizeof slow_mali[0]; i++)
+                if (strstr(name, slow_mali[i])) return 0;
+            static const char *const mali_g7x[] = {"Mali-G71", "Mali-G72"};
+            for (size_t i = 0; i < sizeof mali_g7x / sizeof mali_g7x[0]; i++) {
+                const char *m = strstr(name, mali_g7x[i]);
+                if (m && (m[8] < '0' || m[8] > '9')) return 0;
+            }
+        }
+        return 1;
+    }
+    if (vendor_id == 0x1010u) return 0;
+    return 1;
+}
+static int cas_allow_easu(void) {
+    static int allow = -1;
+    if (allow < 0) {
+        const char *e = getenv("DM_VK_FSR_EASU");
+        if (e && !strcmp(e, "0")) allow = 0;
+        else if (e && !strcmp(e, "1")) allow = 1;
+        else allow = cas_gpu_allow_easu(V.props.vendorID, V.props.deviceID, V.props.deviceName);
+        VKLOG("present FSR: %s for %s (vendor %#x, device %#x)", allow ? "full EASU+RCAS (12-tap)" : "fast bilinear+RCAS (5-tap)", V.props.deviceName, V.props.vendorID, V.props.deviceID);
+    }
+    return allow;
+}
 static int cas_setup(void) {
     if (!g_cas.dsl) {
         VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
@@ -1155,7 +1195,7 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
                                         borders ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, {.color = {{0, 0, 0, 1}}}};
         VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, out_ext}, 1, 0, 1, &ca, NULL, NULL};
         float sharp = cas_sharp();
-        int fsr_idx = sharp <= 0.0f ? 0 : (cw < dw || ch < dh) ? 2 : 1;
+        int fsr_idx = sharp <= 0.0f ? 0 : ((cw < dw || ch < dh) && cas_allow_easu()) ? 2 : 1;
         float fsr_mode = (float)fsr_idx;
         float rot_flag = direct_rot ? (g_pre == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? 1.0f : -1.0f) : 0.0f;
         if (V.has_dynrender) {

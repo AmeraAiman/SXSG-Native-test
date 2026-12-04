@@ -431,7 +431,8 @@ int main(void) {
                     out_nw = ctypes.c_uint32()
                     ptr = lib.run_cs_fp16(spv, in_nw, ctypes.byref(out_nw))
                     rel_added = (out_nw.value - in_nw) // 3
-                    self.assertGreater(rel_added, 100, f'expected >100 RelaxedPrecision ops for {key:016x}, got {rel_added}')
+                    min_rel = 380 if key == 0x0ac18878bfffc3ea else 100
+                    self.assertGreater(rel_added, min_rel, f'expected >{min_rel} RelaxedPrecision ops for {key:016x}, got {rel_added}')
                     out_bytes = ctypes.string_at(ptr, out_nw.value * 4)
                     lib.free_spv(ptr)
                     spv_path = Path(tmp) / f'{key:016x}.spv'
@@ -613,11 +614,238 @@ class TestOpt28SxsgDefaults(unittest.TestCase):
         self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
         self.assertIn('setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);', src)
         self.assertIn('setenv("DM_VK_SETSPLIT", "1", 0);', src)
+        self.assertIn('setenv("DM_VK_CB_DRAWS", "0", 0);', src)
+        self.assertIn('setenv("DM_GPU_TURBO", low_clock ? "auto" : "0", 0);', src)
         self.assertIn('setenv("DM_SVC_SPIN", "0", 0);', src)
         self.assertIn('setenv("DM_SVC_SPIN_US", "0", 0);', src)
         self.assertIn('setenv("DM_QOS_MAP", "1", 0);', src)
         self.assertIn('setenv("DM_SVC_SPIN", low_clock ? "0" : "1", 0);', src)
         self.assertIn('setenv("DM_SVC_SPIN_US", low_clock ? "0" : "8", 0);', src)
+        tsv_src = (ROOT / 'nxnative/dm/games/01005EA01C0FC000/android.tsv').read_text(encoding='utf-8')
+        self.assertNotIn('DM_GPU_TURBO=0', tsv_src)
+        jni_src = (ROOT / 'nxnative/dm/android/nsp_extract_jni.c').read_text(encoding='utf-8')
+        self.assertNotIn('DM_GPU_TURBO=0', jni_src)
+
+
+class TestOpt31RedmiAndMidrangeGpu(unittest.TestCase):
+    def test_adpf_refused_turbo_fallback_and_thermal_guard(self):
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        src = PERF_SRC.read_text(encoding='utf-8')
+        turbo_part1 = csrc.between(src, 'static int g_soc_c =', '// The KGSL property is device-wide')
+        turbo_mu = csrc.between(src, 'static pthread_mutex_t g_turbo_mu', 'static int turbo_set(')
+        turbo_fn = csrc.between(src, 'static void gpu_turbo(void)', 'void dm_perf_gpu_release(void)')
+        self.assertIn('g_adpf_refused = 1', src)
+        harness = r'''
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define AUTO_OFF_NS 3500000ll
+static int mock_soc = -1000, mock_bat = -1000, mock_ts = -1, mock_late = 0, mock_turbo_hw = 0;
+static int64_t mock_now = 10000000000ll;
+static int64_t g_gpu_mean = 0;
+static uint64_t g_game_period = 16666667ull;
+static void dm_android_temps(int *soc, int *bat) { *soc = mock_soc; *bat = mock_bat; }
+static int dm_android_thermal_status(void) { return mock_ts; }
+static int64_t perf_now(void) { return mock_now; }
+static int shown_late(void) { return mock_late; }
+#define LOG(...) do { if (0) printf(__VA_ARGS__); } while (0)
+''' + csrc.PACING_INCLUDE + turbo_part1 + turbo_mu + r'''
+static int turbo_set(int want) { mock_turbo_hw = want; return 0; }
+''' + turbo_fn + r'''
+int main(void) {
+    (void)g_therm_status; (void)g_temp_ts; (void)g_soc_c; (void)g_bat_c;
+    // 1. With ADPF active (g_adpf_refused == 0) and DM_GPU_TURBO=0, turbo stays off even if late
+    setenv("DM_GPU_TURBO", "0", 1);
+    g_adpf_refused = 0; mock_soc = 52; mock_bat = 35; mock_ts = 0; mock_late = 20; g_gpu_mean = 65000000ll;
+    gpu_turbo();
+    assert(g_turbo_on == 0 && mock_turbo_hw == 0);
+
+    // 2. When ADPF is refused (legacy env.txt DM_GPU_TURBO=0), fallback to auto activates while cool & late
+    g_adpf_refused = 1;
+    gpu_turbo();
+    assert(g_turbo_on == 1 && mock_turbo_hw == 1);
+
+    // 3. Stays ON at 45 ms GPU mean while cool (old >30ms kill-switch removed)
+    mock_now += 2000000000ll;
+    g_gpu_mean = 45000000ll; mock_soc = 60; mock_bat = 36; mock_ts = 0;
+    gpu_turbo();
+    assert(g_turbo_on == 1 && mock_turbo_hw == 1);
+
+    // 4. Thermal guards: off on SoC >= 72, bat >= 39, or ts >= 2
+    mock_soc = 72; gpu_turbo();
+    assert(g_turbo_on == 0 && mock_turbo_hw == 0);
+    // Does not re-enable while SoC > 64 or bat > 37 or ts >= 1
+    mock_soc = 66; gpu_turbo();
+    assert(g_turbo_on == 0);
+    mock_soc = 60; mock_bat = 38; gpu_turbo();
+    assert(g_turbo_on == 0);
+    mock_bat = 36; mock_ts = 1; gpu_turbo();
+    assert(g_turbo_on == 0);
+
+    // 5. Re-enables once cool (SoC 60, bat 36, ts 0), and turns off on bat >= 39 or ts >= 2
+    mock_ts = 0; gpu_turbo();
+    assert(g_turbo_on == 1);
+    mock_bat = 39; gpu_turbo();
+    assert(g_turbo_on == 0);
+
+    // 6. AThermal-only fallback (no sysfs temps, ts only), and refused if no sensor at all (-1000, -1000, -1)
+    mock_soc = -1000; mock_bat = -1000; mock_ts = -1;
+    gpu_turbo();
+    assert(g_turbo_on == 0);
+    mock_ts = 0; gpu_turbo();
+    assert(g_turbo_on == 1);
+    mock_ts = 2; gpu_turbo();
+    assert(g_turbo_on == 0);
+
+    // 7. Explicit DM_GPU_TURBO=off or DM_GPU_TURBO=never suppresses ADPF-refused fallback
+    mock_soc = 50; mock_bat = 34; mock_ts = 0;
+    setenv("DM_GPU_TURBO", "off", 1); gpu_turbo();
+    assert(g_turbo_on == 0);
+    setenv("DM_GPU_TURBO", "never", 1); gpu_turbo();
+    assert(g_turbo_on == 0);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt31_turbo_') as tmp:
+            c = Path(tmp) / 'turbo.c'
+            exe = Path(tmp) / 'turbo'
+            c.write_text(harness, encoding='utf-8')
+            csrc.pacing_files(tmp)
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-pthread', '-I' + tmp, str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_cas_gpu_tier_detection(self):
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        pres_src = (ROOT / 'nxnative/dm/android/gfx_vk_present.c').read_text(encoding='utf-8')
+        fn = csrc.between(pres_src, 'static int cas_gpu_allow_easu(', 'static int cas_allow_easu(')
+        harness = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+
+''' + fn + r'''
+int main(void) {
+    // Mid/low GPUs -> 0 (fast bilinear+RCAS)
+    assert(cas_gpu_allow_easu(0x5143u, 0x06010800u, "Turnip Adreno (TM) 618") == 0);
+    assert(cas_gpu_allow_easu(0x5143u, 0x06010000u, "Adreno (TM) 610") == 0);
+    assert(cas_gpu_allow_easu(0x5143u, 0x06040000u, "Adreno (TM) 640") == 0);
+    assert(cas_gpu_allow_easu(0x5143u, 0x00000000u, "Adreno (TM) 618") == 0);
+    assert(cas_gpu_allow_easu(0x13b5u, 0x00000000u, "Mali-G57 MC2") == 0);
+    assert(cas_gpu_allow_easu(0x13b5u, 0x00000000u, "Mali-G76 MP16") == 0);
+    assert(cas_gpu_allow_easu(0x13b5u, 0x00000000u, "Mali-G77 MC9") == 0);
+    assert(cas_gpu_allow_easu(0x13b5u, 0x00000000u, "Mali-G72 MP3") == 0);
+    assert(cas_gpu_allow_easu(0x1010u, 0x00000000u, "PowerVR Rogue GE8320") == 0);
+
+    // Flagship GPUs -> 1 (full 12-tap EASU+RCAS)
+    assert(cas_gpu_allow_easu(0x5143u, 0x06050000u, "Adreno (TM) 650") == 1);
+    assert(cas_gpu_allow_easu(0x5143u, 0x07040000u, "Adreno (TM) 740") == 1);
+    assert(cas_gpu_allow_easu(0x5143u, 0x08030000u, "Adreno (TM) 830") == 1);
+    assert(cas_gpu_allow_easu(0x13b5u, 0x00000000u, "Mali-G710 MC10") == 1);
+    assert(cas_gpu_allow_easu(0x13b5u, 0x00000000u, "Mali-G715-Immortalis MC11") == 1);
+    assert(cas_gpu_allow_easu(0x13b5u, 0x00000000u, "Mali-G720-Immortalis MC12") == 1);
+    assert(cas_gpu_allow_easu(0x13b5u, 0x00000000u, "Immortalis-G715") == 1);
+    assert(cas_gpu_allow_easu(0x144du, 0x00000000u, "Samsung Xclipse 940") == 1);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt31_cas_') as tmp:
+            c = Path(tmp) / 'cas_tier.c'
+            exe = Path(tmp) / 'cas_tier'
+            c.write_text(harness, encoding='utf-8')
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_selective_image_fetch_fp16(self):
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        src = SHADER_SRC.read_text(encoding='utf-8')
+        fp16_code = csrc.between(src, 'static int spv_fp16_safe_glsl(', 'static vkshader_t *vk_shader_q(')
+        harness = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+''' + fp16_code + r'''
+static uint32_t *emit(uint32_t *p, uint16_t op, const uint32_t *ops, uint32_t nops) {
+    *p++ = ((nops + 1u) << 16) | op;
+    if (nops) memcpy(p, ops, nops * 4u);
+    return p + nops;
+}
+
+int main(void) {
+    (void)spv_fp16_relax;
+    setenv("DM_VK_FP16", "1", 1);
+    setenv("DM_VK_FP16_CS", "1", 1);
+    // IDs:
+    //  1=f32, 2=v4f32, 3=void, 4=main, 5=fn(), 6=label
+    //  7=ptr Output v4(sc=3), 8=Output var, 9=coord v2i32, 10=depth img, 11=gbuf img, 12=out img
+    //  20=OpImageFetch(depth, coord) -> extracted .x (comp 0 only) -> 21=OpFMul(20, 20) [MUST stay FP32]
+    //  22=OpImageFetch(gbuf, coord) -> OpVectorShuffle -> 23 -> 24=OpFMul(23, 23) [MUST get RelaxedPrecision]
+    //  OpImageWrite(12, 9, 24)
+    uint32_t buf[512];
+    uint32_t *p = buf;
+    *p++ = 0x07230203u; *p++ = 0x00010300u; *p++ = 0; *p++ = 32; *p++ = 0;
+    p = emit(p, 22, (uint32_t[]){1, 32}, 2);
+    p = emit(p, 23, (uint32_t[]){2, 1, 4}, 3);
+    p = emit(p, 32, (uint32_t[]){7, 3, 2}, 3);
+    p = emit(p, 19, (uint32_t[]){3}, 1);
+    p = emit(p, 33, (uint32_t[]){5, 3}, 2);
+    p = emit(p, 59, (uint32_t[]){7, 8, 3}, 3);
+    p = emit(p, 54, (uint32_t[]){3, 4, 0, 5}, 4);
+    p = emit(p, 248, (uint32_t[]){6}, 1);
+    p = emit(p, 95, (uint32_t[]){2, 20, 10, 9}, 4);          // single-channel depth fetch
+    p = emit(p, 81, (uint32_t[]){1, 25, 20, 0}, 4);          // CompositeExtract .x (comp 0)
+    p = emit(p, 133, (uint32_t[]){1, 21, 25, 25}, 4);        // depth math -> MUST stay FP32
+    p = emit(p, 95, (uint32_t[]){2, 22, 11, 9}, 4);          // multi-channel G-Buffer fetch
+    p = emit(p, 79, (uint32_t[]){2, 23, 22, 22, 0, 1, 2, 3}, 8); // VectorShuffle
+    p = emit(p, 133, (uint32_t[]){2, 24, 23, 23}, 4);        // shading math -> MUST get RelaxedPrecision
+    p = emit(p, 99, (uint32_t[]){12, 9, 24}, 3);             // ImageWrite
+    p = emit(p, 253, NULL, 0);
+    p = emit(p, 56, NULL, 0);
+
+    uint32_t nw = (uint32_t)(p - buf);
+    uint32_t *w = malloc((size_t)nw * 4u);
+    memcpy(w, buf, (size_t)nw * 4u);
+    uint32_t *out = spv_fp16_relax_ex(w, &nw, 1);
+
+    int rel[32] = {0};
+    for (uint32_t i = 5; i < nw;) {
+        uint32_t n = out[i] >> 16, op = out[i] & 0xffff;
+        if (op == 71 && n >= 3 && out[i + 2] == 0 && out[i + 1] < 32) rel[out[i + 1]] = 1;
+        i += n;
+    }
+    assert(!rel[21]);
+    assert(rel[24]);
+    free(out);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt31_fetch_') as tmp:
+            c = Path(tmp) / 'fetch.c'
+            exe = Path(tmp) / 'fetch'
+            c.write_text(harness, encoding='utf-8')
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
 
 if __name__ == '__main__':

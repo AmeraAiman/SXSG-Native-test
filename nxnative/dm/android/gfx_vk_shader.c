@@ -562,7 +562,8 @@ static uint32_t *spv_fp16_relax_ex(uint32_t *w, uint32_t *nw_io, int is_cs) {
     }
     if (!fn || !insert_pos || !f32_ty) { free(tag); free(ptr_sc); free(ptr_root); return w; }
     uint32_t *ioff = malloc((size_t)(nw - fn) * sizeof(uint32_t));
-    if (!ioff) { free(tag); free(ptr_sc); free(ptr_root); return w; }
+    uint8_t *fetch_multi = calloc(bound, 1);
+    if (!ioff || !fetch_multi) { free(ioff); free(fetch_multi); free(tag); free(ptr_sc); free(ptr_root); return w; }
     uint32_t ni = 0; int has_imgw = 0;
     for (uint32_t i = fn; i < nw;) {
         uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
@@ -577,16 +578,22 @@ static uint32_t *spv_fp16_relax_ex(uint32_t *w, uint32_t *nw_io, int is_cs) {
             uint32_t res = w[i + 2], base = w[i + 3];
             ptr_sc[res] = ptr_sc[base];
             ptr_root[res] = ptr_root[base] ? ptr_root[base] : base;
+        } else if (op == 79 && n >= 6) {
+            if (w[i + 3] < bound) fetch_multi[w[i + 3]] = 1;
+            if (w[i + 4] < bound) fetch_multi[w[i + 4]] = 1;
+        } else if (op == 81 && n >= 5 && w[i + 4] > 0u) {
+            if (w[i + 3] < bound) fetch_multi[w[i + 3]] = 1;
         }
         i += n;
     }
-    if (is_cs && !has_imgw) { free(ioff); free(tag); free(ptr_sc); free(ptr_root); return w; }
+    if (is_cs && !has_imgw) { free(ioff); free(fetch_multi); free(tag); free(ptr_sc); free(ptr_root); return w; }
     for (uint32_t k = 0; k < ni; k++) {
         uint32_t i = ioff[k], n = w[i] >> 16, op = w[i] & 0xffff;
         if (op == 87 || op == 88 || op == 91 || op == 92 || op == 95 || op == 98 || op == 105) {
             if (n >= 5 && w[i + 4] < bound) tag[w[i + 4]] |= 8;
             if (op != 105 && n > 6) for (uint32_t j = 6; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 8;
-            if ((op == 95 || op == 98) && n >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= 4;
+            if (op == 98 && n >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= 4;
+            else if (op == 95 && n >= 3 && w[i + 2] < bound && !fetch_multi[w[i + 2]]) tag[w[i + 2]] |= 4;
         } else if (op == 89 || op == 90 || op == 93 || op == 94 || op == 96 || op == 97) {
             if (n >= 5 && w[i + 4] < bound) tag[w[i + 4]] |= 8;
             if (n >= 6 && w[i + 5] < bound) tag[w[i + 5]] |= 8;
@@ -682,10 +689,10 @@ static uint32_t *spv_fp16_relax_ex(uint32_t *w, uint32_t *nw_io, int is_cs) {
     }
     uint32_t nadd = 0;
     for (uint32_t id = 1; id < bound; id++) if ((tag[id] & (16 | 8 | 4 | 2)) == 16) nadd++;
-    if (!nadd) { free(ioff); free(tag); free(ptr_sc); free(ptr_root); return w; }
+    if (!nadd) { free(ioff); free(fetch_multi); free(tag); free(ptr_sc); free(ptr_root); return w; }
     uint32_t new_nw = nw + 3u * nadd;
     uint32_t *out = malloc((size_t)new_nw * 4);
-    if (!out) { free(ioff); free(tag); free(ptr_sc); free(ptr_root); return w; }
+    if (!out) { free(ioff); free(fetch_multi); free(tag); free(ptr_sc); free(ptr_root); return w; }
     memcpy(out, w, (size_t)insert_pos * 4);
     uint32_t at = insert_pos;
     for (uint32_t id = 1; id < bound; id++) {
@@ -697,6 +704,7 @@ static uint32_t *spv_fp16_relax_ex(uint32_t *w, uint32_t *nw_io, int is_cs) {
     }
     memcpy(out + at, w + insert_pos, (size_t)(nw - insert_pos) * 4);
     free(ioff);
+    free(fetch_multi);
     free(tag);
     free(ptr_sc);
     free(ptr_root);

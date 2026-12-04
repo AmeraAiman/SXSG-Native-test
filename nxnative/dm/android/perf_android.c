@@ -58,26 +58,27 @@ static uint64_t g_game_period;   // the period the game asks for, before the ada
 __attribute__((weak)) void dm_android_temps(int *soc, int *bat) { *soc = -1000; *bat = -1000; }
 __attribute__((weak)) int dm_android_thermal_status(void) { return -1; }
 __attribute__((weak)) int dm_program_index(void) { return 0; }
-static int g_soc_c = -1000, g_bat_c = -1000, g_therm_status = -1; static int64_t g_temp_ts;
+static int g_soc_c = -1000, g_bat_c = -1000, g_therm_status = -1, g_adpf_refused; static int64_t g_temp_ts;
 static int shown_late(void);
 static int turbo_auto(int on) {
-    int soc = -1000, bat = -1000; dm_android_temps(&soc, &bat);
-    if (soc >= 66 || bat >= 38 || (on && g_gpu_mean > 30000000ll)) {
-        if (on) LOG("[perf] DM_GPU_TURBO=auto: off (SoC %d C, bat %d C, GPU %.1f ms thermal guard)", soc, bat, g_gpu_mean / 1e6);
+    int soc = -1000, bat = -1000; dm_android_temps(&soc, &bat); int ts = dm_android_thermal_status();
+    int has_temp = (soc > -100 || bat > -100 || ts >= 0);
+    if ((soc > -100 && soc >= 72) || (bat > -100 && bat >= 39) || ts >= 2) {
+        if (on) LOG("[perf] DM_GPU_TURBO=auto: off (SoC %d C, bat %d C, ts %d, GPU %.1f ms thermal guard)", soc, bat, ts, g_gpu_mean / 1e6);
         return 0;
     }
     static int64_t since, off_at, hold = 6000000000ll; int64_t now = perf_now(); int late = shown_late();
     int hi_rate = g_game_period > 0 && g_game_period < 12000000ll;
     if (!on) {
-        if (soc <= -100 || bat <= -100) return 0;
+        if (!has_temp) return 0;
         if (g_gpu_mean < 4000000ll) return 0;
-        if (soc > 58 || bat > 36) return 0;
+        if ((soc > -100 && soc > 64) || (bat > -100 && bat > 37) || ts >= 1) return 0;
         int need = hi_rate
             ? (late >= 4 || (g_gpu_mean > (int64_t)g_game_period * 72 / 100))
-            : (late >= 4 || (g_gpu_mean > 11000000ll && g_game_period > 0 && g_gpu_mean > (int64_t)g_game_period * 9 / 10));
+            : (late >= 4 || (g_gpu_mean > 11000000ll && g_game_period > 0 && g_gpu_mean > (int64_t)g_game_period * 85 / 100));
         if (!need) return 0;
         if (off_at && now - off_at < 30000000000ll) hold = hold * 2 > 30000000000ll ? 30000000000ll : hold * 2;
-        since = now; LOG("[perf] DM_GPU_TURBO=auto: on (%d of 64 frames late, GPU %.1f ms, SoC %d C, bat %d C; held at least %.0f s)", late, g_gpu_mean / 1e6, soc, bat, hold / 1e9); return 1;
+        since = now; LOG("[perf] DM_GPU_TURBO=auto: on (%d of 64 frames late, GPU %.1f ms, SoC %d C, bat %d C, ts %d; held at least %.0f s)", late, g_gpu_mean / 1e6, soc, bat, ts, hold / 1e9); return 1;
     }
     int64_t off_ns = hi_rate ? (int64_t)g_game_period * 35 / 100 : AUTO_OFF_NS;
     if (now - since < hold || late > 0 || g_gpu_mean <= 0 || g_gpu_mean >= off_ns) return 1;
@@ -98,11 +99,13 @@ static int turbo_set(int want) {
 static void gpu_turbo(void) {
     pthread_mutex_lock(&g_turbo_mu);
     if (g_turbo_dead) { pthread_mutex_unlock(&g_turbo_mu); return; }
-    const char *e = getenv("DM_GPU_TURBO"); int tm = dm_pacing_turbo(), want = tm == 2 ? turbo_auto(g_turbo_on) : tm;   // dm_pacing.c; e names it in the log
+    const char *e = getenv("DM_GPU_TURBO"); int tm = dm_pacing_turbo();   // dm_pacing.c; e names it in the log
+    if (tm == 0 && g_adpf_refused && !(e && (!strcmp(e, "off") || !strcmp(e, "never")))) tm = 2;
+    int want = tm == 2 ? turbo_auto(g_turbo_on) : tm;
     if (want != g_turbo_on) {
         if (turbo_set(want)) {
             g_turbo_dead = 1;
-            LOG("[RED] [perf] DM_GPU_TURBO=%s: the GPU's power control could not be set (%s); not tried again", e ? e : "0", strerror(errno));
+            LOG("[RED] [perf] DM_GPU_TURBO=%s: the GPU's power control could not be set (%s); not tried again", tm == 2 ? "auto" : (e ? e : "0"), strerror(errno));
         } else {
             g_turbo_on = want; LOG("[perf] DM_GPU_TURBO=%d: %s", want, want ? "the GPU at its highest clock (power control off)" : "the GPU's own clock control again");
         }
@@ -117,9 +120,9 @@ void dm_perf_gpu_release(void) {
 
 static void hint_init(int64_t target) {
     static int tried; if (tried) return; tried = 1;
-    gpu_turbo();
-    if (getenv("DM_NO_ADPF")) return;
-    void *lib = dlopen("libandroid.so", RTLD_NOW); if (!lib) return;
+    if (getenv("DM_NO_ADPF")) { gpu_turbo(); return; }
+    void *lib = dlopen("libandroid.so", RTLD_NOW);
+    if (!lib) { g_adpf_refused = 1; gpu_turbo(); return; }
     H.get = dlsym(lib, "APerformanceHint_getManager"); H.create = dlsym(lib, "APerformanceHint_createSession");
     H.update = dlsym(lib, "APerformanceHint_updateTargetWorkDuration"); H.report = dlsym(lib, "APerformanceHint_reportActualWorkDuration");
     H.set_threads = dlsym(lib, "APerformanceHint_setThreads");   // Android 14
@@ -129,12 +132,15 @@ static void hint_init(int64_t target) {
     H.wd_cpu = dlsym(lib, "AWorkDuration_setActualCpuDurationNanos"); H.wd_gpu = dlsym(lib, "AWorkDuration_setActualGpuDurationNanos");
     if (!H.wd_create || !H.wd_start || !H.wd_total || !H.wd_cpu || !H.wd_gpu || !(H.report2 && (g_wd = H.wd_create()))) H.report2 = NULL;
     H.increase = dlsym(lib, "APerformanceHint_notifyWorkloadIncrease");   // Android 16
-    if (!H.get || !H.create || !H.report) { LOG("[perf] no APerformanceHint on this Android: CPU hints off"); return; }
-    APerformanceHintManager *m = H.get(); if (!m) return;
+    if (!H.get || !H.create || !H.report) { LOG("[perf] no APerformanceHint on this Android: CPU hints off"); g_adpf_refused = 1; gpu_turbo(); return; }
+    APerformanceHintManager *m = H.get();
+    if (!m) { g_adpf_refused = 1; gpu_turbo(); return; }
     g_hint_tids[0] = (int32_t)gettid(); g_hint_n = 1;
     g_hint = H.create(m, g_hint_tids, (size_t)g_hint_n, target); g_hint_target = target;
+    if (!g_hint) g_adpf_refused = 1;
     LOG("[perf] ADPF session %s (target %.2f ms, thread %d; GPU time %s, load increases %s)", g_hint ? "open" : "refused", target / 1e6, g_hint_tids[0],
         H.report2 ? "reported" : "not reported", H.increase ? "signalled" : "not signalled");
+    gpu_turbo();
 }
 // The other threads that do frame work: the presenting thread is the game's render thread, and its main thread (the simulation) and job workers set
 // the pace as much. Every 300 frames the threads that used at least 15% of a core since the last look join the session (up to 5 besides the
@@ -427,7 +433,7 @@ void dm_perf_frame(double period) {
     // and the work then never shows the room to step back up (NEO stayed at 30 fps with frames of 31 to 48 ms)
     if (g_game_period && (int64_t)g_game_period < p) p = (int64_t)g_game_period;
     hint_init(p);
-    { static unsigned n; if (++n % 60 == 0) gpu_turbo(); }
+    { static unsigned n; if (++n % 30 == 0) gpu_turbo(); }
     if (g_work_start) {   // (a longer span: the game was held, by the pause menu or the background)
         int64_t w = g_prev_present ? t - g_prev_present - g_pace : t - g_work_start;
         int64_t pq = g_prev_present ? g_pq : 0, pace = g_step > 0 ? pq : 0;   // (t - g_work_start starts after the wait already)

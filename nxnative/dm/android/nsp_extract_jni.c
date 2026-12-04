@@ -148,8 +148,7 @@ static int write_default_configs(const char *out_dir, char *err, size_t err_cap)
         }
         static const char env_txt[] =
             "# Written by nx2android on-device setup for Sonic X Shadow Generations (01005EA01C0FC000)\n"
-            "DM_LANG=en-US\n"
-            "DM_GPU_TURBO=0\n";
+            "DM_LANG=en-US\n";
         ssize_t w = write(fd, env_txt, sizeof(env_txt) - 1);
         close(fd);
         if (w != (ssize_t)(sizeof(env_txt) - 1)) {

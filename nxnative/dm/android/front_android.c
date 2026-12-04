@@ -1856,12 +1856,12 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);
         setenv("DM_VK_LRZ_TOUCH", "0", 0);
         setenv("DM_VK_SETSPLIT", "1", 0);
-        setenv("DM_VK_CB_DRAWS", low_clock ? "128" : "0", 0);
+        setenv("DM_VK_CB_DRAWS", "0", 0);
         setenv("DM_VK_FDZ", "0", 0);
         setenv("DM_VK_BC_DRAW", "2", 0);
         setenv("DM_ADAPTIVE_FPS", "0", 0);
         setenv("DM_NVN_CPU_TEX2D_FIRST_USE", "1", 0);
-        setenv("DM_GPU_TURBO", "0", 0);
+        setenv("DM_GPU_TURBO", low_clock ? "auto" : "0", 0);
         setenv("DM_PIN_REPLAY", "perf", 0);
         setenv("DM_NVN_ASYNC", "1", 0);
         setenv("DM_SXS_FAST_SSSS", "1", 0);
@@ -1902,14 +1902,15 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
               setenv("DM_SVC_SPIN_US", "0", 0);
               setenv("DM_QOS_MAP", "1", 0);
           }
-          LOG("SXSG CPU max %ld MHz (%s): spin=%s/%s qos_map=%s lrz=%s cb_draws=%s pq_max=%s",
+          LOG("SXSG CPU max %ld MHz (%s): spin=%s/%s qos_map=%s lrz=%s cb_draws=%s pq_max=%s turbo=%s",
               max_mhz, low_clock ? "mid/low" : "flagship",
               getenv("DM_SVC_SPIN") ? getenv("DM_SVC_SPIN") : "1",
               getenv("DM_SVC_SPIN_US") ? getenv("DM_SVC_SPIN_US") : "0",
               getenv("DM_QOS_MAP") ? getenv("DM_QOS_MAP") : "0",
               getenv("DM_VK_LRZ_TOUCH") ? getenv("DM_VK_LRZ_TOUCH") : "1",
               getenv("DM_VK_CB_DRAWS") ? getenv("DM_VK_CB_DRAWS") : "128",
-              getenv("DM_VK_PQ_MAX") ? getenv("DM_VK_PQ_MAX") : "4");
+              getenv("DM_VK_PQ_MAX") ? getenv("DM_VK_PQ_MAX") : "4",
+              getenv("DM_GPU_TURBO") ? getenv("DM_GPU_TURBO") : "0");
       }
       // A standalone Program 1 APK and a companion bundled under program1/ both use the same host.
       char id[32]; snprintf(id, sizeof id, "%016llx", (unsigned long long)((DM_GAME_PROGRAM_ID & ~0xfffull) | (unsigned)g_program_index)); setenv("DM_PROGRAM_ID", id, 1);
