@@ -159,7 +159,7 @@ static void texbind(const pkey *k) {
 }
 static void try_fast_load(int prim, int indexed, int var) {
     if (!g_fast_load || S.pass_open != 2 || !P_can_fast_load || g_bis_on || (dbg_draw() & 1)) return;
-    if (indexed || g_draw_first != 0 || !((prim == 4 && g_draw_count == 3) || (prim == 5 && g_draw_count == 4))) return;
+    if (indexed || g_draw_first != 0 || !((prim == 4 && (g_draw_count == 3 || g_draw_count == 6)) || (prim == 5 && g_draw_count == 4))) return;
     if (S.rast_discard || var == 8 || S.sh[2] || !S.sh[0] || !S.sh[1]) return;
     if (!S.sh[0]->vs_fsq || S.sh[1]->fs_discard || S.sh[1]->depth_repl) return;
     if (S.poly.mode != 2 || S.poly.cull || S.ms.a2c || S.samples != 1 || P_ri.layerCount != 1 || S.ncol <= 0) return;

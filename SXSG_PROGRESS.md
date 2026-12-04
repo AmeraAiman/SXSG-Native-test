@@ -129,7 +129,11 @@
   - **Термоконтроль и CPU idle:** возвращён `DM_VK_LRZ_TOUCH=0` для SXSG (убирает десятки `LRZ_ALL` стадий `vkCmdCopyImageToBuffer` + `vk_img_barrier_all` за кадр, сохраняя чистый свет как в `opt26`), `DM_SVC_SPIN=0` / `DM_SVC_SPIN_US=0` + `DM_QOS_MAP=1` для Shadow (убран busy-spin 30 потоков и `G_lock` ужат `1024 -> 64`), фоновый prewarm снижен до `2/1` потоков (`nice 15`, термо-пауза `12/40 ms`), исправлен баг 60 FPS в `perf_android.c` (теперь 3-ступенчатый ADPF термо-бэкофф + гистерезис + откат по батарее работают на `30/40/60/120 FPS`, плюс `hot_lo/mid/hi` clamp, GPU-bound clamp для Shadow и Sonic, и обрезка `max_extra=1` в `hint_threads_scan` при нагреве).
   - **GPU-барьеры, fast-load и Present CAS:** узкий `vk_img_barrier_lrz()` для `lrz_touch()`, расширен `try_fast_load()` на 4-вершинные полноэкранные triangle-strip проходы, в `shaders/cas.frag` + `gfx_vk_present.c` добавлена specialization constant `FSR_MODE` (`blit / RCAS / EASU+RCAS`) и `mediump`-арифметика цвета/EASU/RCAS при `highp` UV.
   - **Кросс-кадровое кэширование дескрипторов и L1-кэш пайплайнов:** 4-слотовое кольцо пулов дескрипторов (`g_psetc` / `DM_VK_PERSIST_DESC=1`), кросс-кадровый `g_tvc`, статический read-only `vk_drv0_const_buffer()`, `64×4` `g_smemo` (с поддержкой packaged и не-packaged текстур под `nvn_dirty_now()` + `g_pkg_rel_gen`, инкрементальной проверкой слотов, `img_w0_mask` и обновлением `used`/`last_use`/`pkg_used`/`vk_watch`), а также 64-входовой lock-free L1-кэш пайплайнов `g_pipe_l1`.
-- [ ] **Этап 12 (Опционально):**
+- [x] **Этап 12 (`opt29`, `versionCode=15` — Устранение перегрева Shadow Generations на 1080p без FSR):**
+  - **Compute FP16 (`DM_VK_FP16_CS`):** `spv_fp16_relax_ex(..., int is_cs)` в `gfx_vk_shader.c` и флаг `DM_VK_FP16_CS` в `settings.tsv` перевели ALU-арифметику 84 image-writing compute-шейдеров Shadow (включая `tiled_deferred_rendering.ncs`) на `RelaxedPrecision` / FP16 при защите BuiltIn (`26/27/28/29/41/4420`), Workgroup/SSBO, координат и `OpBitcast`.
+  - **Узкие compute-барьеры, persistent `c0` и 6-vertex FSQ:** в `gfx_vk_core.c` + `gfx_vk_exec_xfb.inc` тяжёлый `vk_img_barrier_all` вокруг `dispatch()` заменён узкими `vk_barrier_compute_before()` / `vk_barrier_compute_after()` (`tl_bar_state == 4`), добавлено кольцо persistent `c0` UBO-буферов `vk_pdrv_get()` (256×4 KiB) для `drv_shared()` / `g_smemo` с динамическим смещением даже при наличии SSBO, а `try_fast_load()` в `gfx_vk_exec_draws.inc` расширен на 6-вершинные неиндексированные полноэкранные проходы.
+  - **ADPF-бэкофф и термо-пейсинг `DM_THERMAL_PACE=1`:** в `perf_android.c` добавлен `hot_lo` GPU-clamp (`<= target * 88 / 100`), ужесточены `hot_mid` (`75%/55%/72%`), `hot_hi` (`55%/40%/55%`) и GPU-bound CPU cap `65%`, ограничен `H.increase` (`soc_lim=64`, `bat_lim=37`), и добавлен предохранительный термо-пейсинг `DM_THERMAL_PACE` с гистерезисом (`78/84/89 °C` -> `60/40/30 fps`, остывание `72/77/82 °C`).
+- [ ] **Этап 13 (Опционально):**
   - Перенести оффсеты Sonic Generations v0 (`cf18321e388fe490cdf35e548c70716f`) на Sonic v1 (`d91c67509c6aed8d949e33c6b1aee307`), подтягивать при необходимости обновления из `upstream`.
 
 ---
@@ -152,32 +156,32 @@
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 \
   --ndk /data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-  --release --adrenotools --out .work/shadow1080-opt28
+  --release --adrenotools --out .work/shadow1080-opt29
 ```
 
-### Сборка APK `opt28` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
+### Сборка APK `opt29` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/tools/pack_sxsg_apk.py \
-  --libdmhost .work/shadow1080-opt28/libdmhost.so \
-  --adrenotools-dir .work/shadow1080-opt28 \
+  --libdmhost .work/shadow1080-opt29/libdmhost.so \
+  --adrenotools-dir .work/shadow1080-opt29 \
   --sxmp .work/sxsg-opt24/sxsg_mods.bin \
   --shadow-shaders .work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv \
   --sonic-shaders .work/sxsg-sonic-input/01005EA01C0FC001_build/android/shaders.dmsv \
-  --version-code 14 \
-  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt28.apk
+  --version-code 15 \
+  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt29.apk
 ```
 
 ### Проверка целостности и подписи APK
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 /data/data/com.termux/files/home/Android/Sdk/build-tools/36.0.0/apksigner verify \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt28.apk
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt29.apk
 ```
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt28.apk /data/local/tmp/opt28.apk && chmod 644 /data/local/tmp/opt28.apk && pm install -r /data/local/tmp/opt28.apk && rm -f /data/local/tmp/opt28.apk'
+su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt29.apk /data/local/tmp/opt29.apk && chmod 644 /data/local/tmp/opt29.apk && pm install -r /data/local/tmp/opt29.apk && rm -f /data/local/tmp/opt29.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)

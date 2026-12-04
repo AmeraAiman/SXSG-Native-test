@@ -228,7 +228,7 @@ static int64_t g_work_start;
 // (60 → 40 → 30 fps; 40 asks the display for 120 Hz), and back when they fit the shorter one with room; a steady rate instead of alternating
 // one-vsync and two-vsync frames. DM_ADAPTIVE_FPS=0 keeps the game's own period.
 static const int64_t STEPS[] = {16666667, 25000000, 33333333};   // 60, 40, 30 fps
-static int g_step = 0; static _Atomic int g_adapt = 1; static int64_t g_work_hist[64]; static int g_nwork;
+static int g_step = 0; static _Atomic int g_adapt = 1; static _Atomic int g_therm_pace; static int64_t g_work_hist[64]; static int g_nwork;
 static int64_t g_last_change, g_last_up, g_up_hold = 2000000000; static int g_ok_frames;
 static int g_nshown;
 static _Atomic int g_android_game_mode, g_game_mode_performance;
@@ -273,13 +273,18 @@ static int fps_cap_step(void) {
 uint64_t dm_present_period_adapt(uint64_t period) {
     g_game_period = period;
     if (!period) return period;
+    uint64_t out = period;
     if (!adaptive_enabled()) {
         g_step = fps_cap_step();   // the ceiling's present-thread wait is pacing, not work for ADPF load hints
-        return g_step && (uint64_t)STEPS[g_step] > period ? (uint64_t)STEPS[g_step] : period;
+        if (g_step && (uint64_t)STEPS[g_step] > out) out = (uint64_t)STEPS[g_step];
+    } else {
+        if (g_step < fps_cap_step() && fps_pin() < 0) g_step = fps_cap_step();
+        int64_t want = STEPS[g_step];
+        if ((uint64_t)want > out) out = (uint64_t)want;   // never faster than the game asks
     }
-    if (g_step < fps_cap_step() && fps_pin() < 0) g_step = fps_cap_step();
-    int64_t want = STEPS[g_step];
-    return (uint64_t)want > period ? (uint64_t)want : period;   // never faster than the game asks
+    int tp = atomic_load(&g_therm_pace);
+    if (tp >= 1 && tp <= 3 && (uint64_t)STEPS[tp - 1] > out) out = (uint64_t)STEPS[tp - 1];
+    return out;
 }
 static int fps_pin(void) { return g_fps_pin; }   // the presenting thread refreshes DM_FPS_PIN every 30 frames in game_mode_sync
 // The frame's replay and GPU time (gfx_vk_present.c, before dm_perf_frame): the rate is judged on the largest of them and the presenting thread's work. With the
@@ -304,23 +309,25 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     int hot_mid = !hot_hi && (g_soc_c >= 74 || g_bat_c >= 40);
     int hot_lo = !hot_hi && !hot_mid && (g_soc_c >= 68 || g_bat_c >= 39);
     if (hot_hi) {
-        int64_t cap = target * 60 / 100, ccap = target * 45 / 100;
+        int64_t cap = target * 55 / 100, ccap = target * 40 / 100;
         if (rep_w > cap) rep_w = cap;
         if (rep_cpu > ccap) rep_cpu = ccap;
         if (rep_gpu > cap) rep_gpu = cap;
     } else if (hot_mid) {
-        int64_t cap = target * 80 / 100, ccap = target * 60 / 100;
+        int64_t cap = target * 75 / 100, ccap = target * 55 / 100, gcap = target * 72 / 100;
         if (rep_w > cap) rep_w = cap;
         if (rep_cpu > ccap) rep_cpu = ccap;
-        if (rep_gpu > cap) rep_gpu = cap;
+        if (rep_gpu > gcap) rep_gpu = gcap;
     } else if (hot_lo) {
-        int64_t ccap = target * 75 / 100;
+        int64_t cap = target * 90 / 100, ccap = target * 75 / 100, gcap = target * 88 / 100;
+        if (rep_w > cap) rep_w = cap;
         if (rep_cpu > ccap) rep_cpu = ccap;
-        if (rep_w > target * 90 / 100) rep_w = target * 90 / 100;
+        if (rep_gpu > gcap) rep_gpu = gcap;
     } else if (gpu_w > target * 80 / 100 && cpu_w < target * 70 / 100) {
         // GPU-bound frame with fast CPU: do not report total > target and push Prime cores to max boost.
-        int64_t cap = target * 85 / 100;
+        int64_t cap = target * 85 / 100, ccap = target * 65 / 100;
         if (rep_w > cap) rep_w = cpu_w < cap ? cpu_w : cap;
+        if (rep_cpu > ccap) rep_cpu = ccap;
     }
     if (H.report2) {
         AWorkDuration *d = g_wd;
@@ -330,10 +337,10 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     static int over; static int64_t last;
     int hi_rate = target < 12000000ll;
     int64_t thresh = hi_rate ? target * (sonic ? 105 : 125) / 100 : target * 105 / 100;
-    int64_t cool_ns = hi_rate ? (sonic ? 750000000ll : 3000000000ll) : 500000000ll;
-    int need_over = (hi_rate && !sonic) ? 5 : 3;
+    int64_t cool_ns = sonic ? (hi_rate ? 750000000ll : 500000000ll) : (hi_rate ? 3000000000ll : 2000000000ll);
+    int need_over = !sonic ? 5 : 3;
     int gpu_pct = (hi_rate && sonic) ? 65 : 70;
-    int soc_lim = sonic ? 74 : 68, bat_lim = 39;
+    int soc_lim = sonic ? 74 : 64, bat_lim = sonic ? 39 : 37;
     int64_t worst = w - pace > g_frame_gpu ? w - pace : g_frame_gpu;
     over = worst > thresh ? over + 1 : 0;
     bool want_cpu = cpu_w > target * 75 / 100 || g_frame_gpu <= target * 70 / 100;
@@ -474,6 +481,24 @@ void dm_perf_frame(double period) {
     }
     if (thermal_lvl != prev_tl) LOG("[perf] ADPF thermal tier %d (SoC %d C, bat %d C, target %.2f ms)", thermal_lvl, g_soc_c, g_bat_c, hint_p / 1e6);
     if (hint_p != g_hint_target && H.update) { H.update(g_hint, hint_p); g_hint_target = hint_p; }
+    static int therm_pace_on = -1;
+    if (therm_pace_on < 0) { const char *e = getenv("DM_THERMAL_PACE"); therm_pace_on = !(e && !atoi(e)); }
+    int prev_tp = atomic_load(&g_therm_pace), tp = prev_tp;
+    if (!therm_pace_on || !has_temp) {
+        tp = 0;
+    } else {
+        if (g_soc_c >= 89 || g_bat_c >= 42) tp = 3;
+        else if (tp == 3 && (g_soc_c <= -100 || g_soc_c < 82) && (g_bat_c <= -100 || g_bat_c < 40)) tp = 2;
+        else if (tp < 2 && (g_soc_c >= 84 || g_bat_c >= 41)) tp = 2;
+        else if (tp == 2 && (g_soc_c <= -100 || g_soc_c < 77) && (g_bat_c <= -100 || g_bat_c < 39)) tp = 1;
+        else if (tp == 0 && (g_soc_c >= 78 || g_bat_c >= 40)) tp = 1;
+        else if (tp == 1 && (g_soc_c <= -100 || g_soc_c < 72) && (g_bat_c <= -100 || g_bat_c < 38)) tp = 0;
+    }
+    if (tp != prev_tp) {
+        static const char *const pace_names[] = {"off", "60 fps", "40 fps", "30 fps"};
+        atomic_store(&g_therm_pace, tp);
+        LOG("[perf] thermal frame-rate cap: %s (SoC %d C, bat %d C)", pace_names[tp], g_soc_c, g_bat_c);
+    }
 }
 
 // This is game content with a controllable frame rate, not fixed-rate video. DEFAULT

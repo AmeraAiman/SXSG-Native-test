@@ -1470,7 +1470,7 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
         s->dp_cur++;
     }
 }
-enum { N_PPOOL = 4, P_DP_SETS = 8192 };
+enum { N_PPOOL = 4, P_DP_SETS = 8192, PDRV_SLOTS = 256, PDRV_HT = 512, PDRV_MAX_BYTES = 0x648 };
 static const uint32_t P_DP_CAP[9] = {
     [VK_DESCRIPTOR_TYPE_SAMPLER] = 2048,
     [VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER] = 65536,
@@ -1482,7 +1482,11 @@ static const uint32_t P_DP_CAP[9] = {
     [VK_DESCRIPTOR_TYPE_STORAGE_BUFFER] = 8192,
     [VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC] = 16384,
 };
-static struct { VkDescriptorPool pool; uint32_t used[9], sets; uint64_t last_fence; } g_pp[N_PPOOL];
+static struct {
+    VkDescriptorPool pool; uint32_t used[9], sets; uint64_t last_fence;
+    VkBuffer pdrv_buf; VkDeviceMemory pdrv_mem; uint8_t *pdrv_map; uint8_t *pdrv_cpu;
+    uint64_t pdrv_h[PDRV_SLOTS]; int16_t pdrv_ht[PDRV_HT]; uint32_t pdrv_n; int pdrv_bad;
+} g_pp[N_PPOOL];
 static int g_pp_cur, g_pp_touched_sub;
 static uint64_t g_pp_gen = 1;
 uint64_t vk_persist_pool_gen(void) { return g_pp_gen; }
@@ -1501,9 +1505,57 @@ int vk_persist_pool_rotate(void) {
     memset(g_pp[next].used, 0, sizeof g_pp[next].used);
     g_pp[next].sets = 0;
     g_pp[next].last_fence = 0;
+    g_pp[next].pdrv_n = 0;
+    memset(g_pp[next].pdrv_ht, -1, sizeof g_pp[next].pdrv_ht);
     g_pp_cur = next;
     g_pp_gen++;
     return 1;
+}
+int vk_pdrv_get(const void *data, size_t n, uint64_t h, VkBuffer *buf, VkDeviceSize *off) {
+    if (!data || n > PDRV_MAX_BYTES) return 0;
+    typeof(g_pp[0]) *p = &g_pp[g_pp_cur];
+    if (p->pdrv_bad) return 0;
+    if (!p->pdrv_buf) {
+        VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, (VkDeviceSize)PDRV_SLOTS * 0x1000,
+            VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_SHARING_MODE_EXCLUSIVE};
+        VkDeviceMemory m = VK_NULL_HANDLE; void *map = NULL; uint8_t *cpu = NULL; VkMemoryRequirements rq;
+        if (vkCreateBuffer(V.dev, &bi, NULL, &p->pdrv_buf)) { p->pdrv_bad = 1; return 0; }
+        vkGetBufferMemoryRequirements(V.dev, p->pdrv_buf, &rq);
+        VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, rq.size,
+            vk_mem_type(rq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0)};
+        if (vkAllocateMemory(V.dev, &ai, NULL, &m) || vkBindBufferMemory(V.dev, p->pdrv_buf, m, 0) ||
+            vkMapMemory(V.dev, m, 0, VK_WHOLE_SIZE, 0, &map) || !(cpu = malloc(PDRV_SLOTS * PDRV_MAX_BYTES))) {
+            (void)map;
+            if (m) vkFreeMemory(V.dev, m, NULL);
+            vkDestroyBuffer(V.dev, p->pdrv_buf, NULL);
+            p->pdrv_buf = VK_NULL_HANDLE; p->pdrv_bad = 1; return 0;
+        }
+        p->pdrv_mem = m; p->pdrv_map = map; p->pdrv_cpu = cpu;
+        memset(p->pdrv_ht, -1, sizeof p->pdrv_ht);
+    }
+    unsigned slot = (unsigned)h & (PDRV_HT - 1);
+    for (unsigned step = 0; step < 8; step++) {
+        unsigned b = (slot + step) & (PDRV_HT - 1);
+        int16_t idx = p->pdrv_ht[b];
+        if (idx < 0) {
+            if (p->pdrv_n >= PDRV_SLOTS) return 0;
+            int16_t ni = (int16_t)p->pdrv_n++;
+            uint8_t *dst = p->pdrv_map + (size_t)ni * 0x1000;
+            memcpy(dst, data, n); memset(dst + n, 0, 0x1000 - n);
+            uint8_t *cdst = p->pdrv_cpu + (size_t)ni * PDRV_MAX_BYTES;
+            memcpy(cdst, data, n); if (n < PDRV_MAX_BYTES) memset(cdst + n, 0, PDRV_MAX_BYTES - n);
+            p->pdrv_h[ni] = h; p->pdrv_ht[b] = ni;
+            *buf = p->pdrv_buf; *off = (VkDeviceSize)ni * 0x1000;
+            vk_persist_pool_mark_used();
+            return 1;
+        }
+        if (p->pdrv_h[idx] == h && !memcmp(p->pdrv_cpu + (size_t)idx * PDRV_MAX_BYTES, data, n)) {
+            *buf = p->pdrv_buf; *off = (VkDeviceSize)idx * 0x1000;
+            vk_persist_pool_mark_used();
+            return 1;
+        }
+    }
+    return 0;
 }
 VkDescriptorSet vk_alloc_persist_set(VkDescriptorSetLayout l) {
     const uint32_t *need = dsl_need_lookup(l);
@@ -1578,7 +1630,7 @@ static VkMemoryBarrier2 full_barrier(void) {
                               VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
 }
 static _Thread_local VkCommandBuffer tl_bar_cb;
-static _Thread_local int tl_bar_state;   // 0 = dirty/active pass or unknown, 1 = full ALL_COMMANDS barrier, 2 = graphics pass just ended
+static _Thread_local int tl_bar_state;   // 0 = dirty/active pass or unknown, 1 = full ALL_COMMANDS barrier, 2 = graphics pass just ended (SSBO/storage possible), 3 = clean graphics pass just ended, 4 = compute dispatch just ended
 static int narrow_bar_on(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("DM_VK_NARROW_BAR"); on = !(e && !atoi(e)); }
@@ -1611,8 +1663,58 @@ void vk_img_barrier_dedup(VkCommandBuffer cb) {
     if (cb == tl_bar_cb && tl_bar_state == 1) return;
     vk_img_barrier_all(cb);
 }
+void vk_barrier_compute_before(VkCommandBuffer cb, int indirect) {
+    if (!narrow_bar_on()) { vk_img_barrier_dedup(cb); tl_bar_state = 0; return; }
+    if (cb == tl_bar_cb && tl_bar_state == 1) { tl_bar_state = 0; return; }
+    VkPipelineStageFlags dst_st = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | (indirect ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT : 0);
+    VkAccessFlags dst_ac = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT |
+        (indirect ? VK_ACCESS_INDIRECT_COMMAND_READ_BIT : 0);
+    if (cb == tl_bar_cb && tl_bar_state == 3) {
+        VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, dst_ac};
+        vkCmdPipelineBarrier(cb,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+            dst_st, 0, 1, &b, 0, NULL, 0, NULL);
+        tl_bar_cb = cb; tl_bar_state = 0;
+        return;
+    }
+    if (cb == tl_bar_cb && tl_bar_state == 2) {
+        VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, dst_ac};
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, dst_st, 0, 1, &b, 0, NULL, 0, NULL);
+        tl_bar_cb = cb; tl_bar_state = 0;
+        return;
+    }
+    if (cb == tl_bar_cb && tl_bar_state == 4) {
+        VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT, dst_ac};
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, dst_st, 0, 1, &b, 0, NULL, 0, NULL);
+        tl_bar_cb = cb; tl_bar_state = 0;
+        return;
+    }
+    vk_img_barrier_all(cb);
+    tl_bar_state = 0;
+}
+void vk_barrier_compute_after(VkCommandBuffer cb) {
+    if (!narrow_bar_on()) { vk_img_barrier_all(cb); return; }
+    tl_bar_cb = cb; tl_bar_state = 4;
+}
 void vk_img_barrier_pass(VkCommandBuffer cb) {
     if (cb == tl_bar_cb && tl_bar_state == 1) { tl_bar_state = 0; return; }
+    if (cb == tl_bar_cb && tl_bar_state == 4) {
+        VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_SHADER_WRITE_BIT,
+            VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
+            VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT |
+            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
+        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
+            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_GEOMETRY_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            0, 1, &b, 0, NULL, 0, NULL);
+        tl_bar_cb = cb; tl_bar_state = 0;
+        return;
+    }
     if (cb == tl_bar_cb && tl_bar_state == 3) {
         VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,

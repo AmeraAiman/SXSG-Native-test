@@ -63,7 +63,7 @@ static uint64_t mem_handle(uint64_t h) {
 }
 static uint32_t g_dispatch[3], g_draw_binst;
 static uint64_t g_ssbo_gen[6];
-static struct { uint64_t epoch, ssbo_gen; uint32_t binst; VkBuffer b; VkDeviceSize o; } g_drv0_fast[3];
+static struct { uint64_t epoch, pset_gen, ssbo_gen; uint32_t binst; VkBuffer b; VkDeviceSize o; int is_const; } g_drv0_fast[3];
 #define SB_ALIGN 256   // storage buffers are bound from this boundary below their address (dm/android/tools/shader_vk.py SB_ALIGN, which the shaders were translated for)
 static void drv_segment(int st, int bank, uint8_t *d, int dyn) {
     memset(d, 0, bank ? 0x968 : 0x648);
@@ -302,26 +302,35 @@ static void drv_shared(int st, int bank, VkBuffer *buf, VkDeviceSize *off, int d
     }
     if (bank == 0 && st < 3 && !g_x_nodrvc &&
         g_drv0_fast[st].epoch == g_set_epoch &&
+        (!g_drv0_fast[st].is_const || g_drv0_fast[st].pset_gen == g_pset_gen) &&
         g_drv0_fast[st].ssbo_gen == g_ssbo_gen[st] &&
         g_drv0_fast[st].binst == g_draw_binst) {
-        *buf = g_drv0_fast[st].b; *off = g_drv0_fast[st].o; return;
+        *buf = g_drv0_fast[st].b; *off = g_drv0_fast[st].o;
+        if (is_const_out) *is_const_out = g_drv0_fast[st].is_const;
+        return;
     }
     uint8_t d[0x968]; drv_segment(st, bank, d, dyn);
     // only the bytes drv_segment can write are hashed (bank 0 ends at 0x648, the c2 table at 0x968; the rest is always zero): 4 KB was 512 hash steps a segment
     size_t n = bank ? 0x968 : 0x648;
-    uint64_t h = fnv(0xcbf29ce484222325ull, d, n); unsigned k = (unsigned)(h % DRVC);
+    uint64_t h = fnv(0xcbf29ce484222325ull, d, n);
+    if (bank == 0 && st < 3 && !g_x_nodrvc && g_persist_desc && vk_pdrv_get(d, n, h, buf, off)) {
+        if (is_const_out) *is_const_out = 1;
+        g_drv0_fast[st] = (typeof(g_drv0_fast[0])){g_set_epoch, g_pset_gen, g_ssbo_gen[st], g_draw_binst, *buf, *off, 1};
+        return;
+    }
+    unsigned k = (unsigned)(h % DRVC);
     // If different banks hash alike, include the longer live prefix so its tail
     // cannot be mistaken for the shorter bank's implicit zeros.
     size_t compare = n > g_drvc[k].n ? n : g_drvc[k].n;
     if (g_drvc[k].epoch == g_set_epoch && g_drvc[k].h == h && !g_x_nodrvc && !memcmp(g_drvc[k].data, d, compare)) {
         *buf = g_drvc[k].b; *off = g_drvc[k].o;
-        if (bank == 0 && st < 3) g_drv0_fast[st] = (typeof(g_drv0_fast[0])){g_set_epoch, g_ssbo_gen[st], g_draw_binst, *buf, *off};
+        if (bank == 0 && st < 3) g_drv0_fast[st] = (typeof(g_drv0_fast[0])){g_set_epoch, g_pset_gen, g_ssbo_gen[st], g_draw_binst, *buf, *off, 0};
         return;
     }
     uint8_t *p = vk_scratch(0x1000, V.props.limits.minUniformBufferOffsetAlignment, buf, off); memcpy(p, d, n); memset(p + n, 0, 0x1000 - n);
     g_drvc[k].h = h; g_drvc[k].epoch = g_set_epoch; g_drvc[k].b = *buf; g_drvc[k].o = *off; g_drvc[k].n = n;
     memcpy(g_drvc[k].data, d, n); memset(g_drvc[k].data + n, 0, sizeof g_drvc[k].data - n);
-    if (bank == 0 && st < 3 && !g_x_nodrvc) g_drv0_fast[st] = (typeof(g_drv0_fast[0])){g_set_epoch, g_ssbo_gen[st], g_draw_binst, *buf, *off};
+    if (bank == 0 && st < 3 && !g_x_nodrvc) g_drv0_fast[st] = (typeof(g_drv0_fast[0])){g_set_epoch, g_pset_gen, g_ssbo_gen[st], g_draw_binst, *buf, *off, 0};
 }
 // A binding that runs past its chunk's end into the pool's next chunk (pools over ZC_CHUNK come in chunks, each its own buffer, and the replay looks a binding up by its first byte):
 // the GPU would read past the buffer, and with robustBufferAccess off it saw zeros. Found with smaller chunks in a fork: Pokemon Pokopia's per-frame constants, a 64 MB ring, crossed
@@ -392,8 +401,9 @@ typedef struct {
     uint64_t h, um, im, cgen[MEMO_CB];
     uint64_t img_w0_mask, img_stor_mask;
     uint32_t pool, binst, dofs[96];
-    uint8_t persist, has_pkg, has_drv0, ncb, nrefs, nimgs;
+    uint8_t persist, has_pkg, has_drv0, drv0_pos, ncb, nrefs, nimgs;
     uint8_t ci[MEMO_CB], cpos[MEMO_CB];
+    VkBuffer drv0_buf;
     VkDescriptorBufferInfo cd[MEMO_CB];
     uint8_t rkind[MEMO_REFS]; uint16_t rslot[MEMO_REFS]; uint64_t rval[MEMO_REFS], rsseq[MEMO_REFS];
     vkimg_t *imgs[MEMO_REFS];
@@ -439,7 +449,14 @@ static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs, int *bk_out, int 
         } else {
             if (m->epoch != g_set_epoch) continue;
         }
-        if (m->has_drv0 && (m->persist ? g_ssbo_nonzero[st] : (m->ssbo_gen != g_ssbo_gen[st]))) continue;
+        if (m->has_drv0 && (m->epoch != g_set_epoch || m->ssbo_gen != g_ssbo_gen[st] || m->binst != g_draw_binst)) {
+            if (m->drv0_pos == 0xff) continue;
+            VkBuffer sb; VkDeviceSize so; int dc = 0;
+            drv_shared(st, 0, &sb, &so, 0, &dc);
+            if (sb != m->drv0_buf || (m->persist && !dc)) continue;
+            m->dofs[m->drv0_pos] = (uint32_t)so;
+            m->ssbo_gen = g_ssbo_gen[st]; m->binst = g_draw_binst;
+        }
         int w0_bad = 0;
         for (int j = 0; j < m->nimgs; j++) {
             if (m->imgs[j] && ((m->img_w0_mask >> j) & 1ull) && m->imgs[j]->wseq != 0) { w0_bad = 1; break; }
@@ -533,7 +550,8 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     VkWriteDescriptorSet w[96]; VkDescriptorBufferInfo bi[96]; VkDescriptorImageInfo ii[96 * 4]; VkBufferView bv[128]; uint32_t nw = 0, nii = 0, nbv = 0;
     int ncb = 0; uint8_t mci[MEMO_CB]; VkDescriptorBufferInfo mcd[MEMO_CB];   // the constant buffers, for the memo
     int persist_ok = g_persist_desc && st < 3 && !indirect_c0 && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && g_td_off < 0;
-    int has_pkg = 0, has_drv0 = 0, nrefs = 0, nimgs = 0; uint64_t img_w0_mask = 0, img_stor_mask = 0;
+    int has_pkg = 0, has_drv0 = 0, drv0_bi = -1, used_pdrv = 0, nrefs = 0, nimgs = 0; uint64_t img_w0_mask = 0, img_stor_mask = 0;
+    VkBuffer drv0_buf = VK_NULL_HANDLE;
     uint8_t mrkind[MEMO_REFS]; uint16_t mrslot[MEMO_REFS]; uint64_t mrval[MEMO_REFS], mrsseq[MEMO_REFS]; vkimg_t *mimgs[MEMO_REFS];
     g_num_um = g_num_im = 0;
     int dynslots = 0;
@@ -566,7 +584,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
                 drv_shared(st, b->reg, &sb, &so, dynslots, &drv_const);
                 bi[nw] = (VkDescriptorBufferInfo){sb, so, 0x1000};
                 if (!drv_const) persist_ok = 0;
-                if (b->reg == 0) has_drv0 = 1;
+                if (b->reg == 0) { has_drv0 = 1; drv0_bi = i; drv0_buf = sb; if (drv_const && sb != vk_drv0_const_buffer()) used_pdrv = 1; }
             }
             break; }
         case RK_SBUF: case RK_UBO_PTR: case RK_SBUF_UBO: {
@@ -734,16 +752,21 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             set = vk_alloc_persist_set(s->dsl);
             if (set) {
                 uint64_t pg_now = vk_persist_pool_gen();
-                if (pg_now != g_pset_gen) { g_pset_gen = pg_now; g_pset_key_used = 0; }
-                g_set_new++;
-                for (uint32_t i = 0; i < nw; i++) w[i].dstSet = set;
-                vkUpdateDescriptorSets(V.dev, nw, w, 0, NULL);
-                if (nk <= SET_KEY_ARENA_WORDS - g_pset_key_used)
-                    setc_put(g_psetc, g_pset_keys, &g_pset_key_used, g_pset_gen, h, s->dsl, set, key, nk, g_set_new);
-                else g_set_key_bypass++;
-                vk_persist_pool_mark_used();
-                used_persist = 1;
-                g_ns_set_new += tick() - tb2;
+                if (pg_now != g_pset_gen) {
+                    g_pset_gen = pg_now; g_pset_key_used = 0;
+                    if (used_pdrv) { persist_ok = 0; set = VK_NULL_HANDLE; }
+                }
+                if (set) {
+                    g_set_new++;
+                    for (uint32_t i = 0; i < nw; i++) w[i].dstSet = set;
+                    vkUpdateDescriptorSets(V.dev, nw, w, 0, NULL);
+                    if (nk <= SET_KEY_ARENA_WORDS - g_pset_key_used)
+                        setc_put(g_psetc, g_pset_keys, &g_pset_key_used, g_pset_gen, h, s->dsl, set, key, nk, g_set_new);
+                    else g_set_key_bypass++;
+                    vk_persist_pool_mark_used();
+                    used_persist = 1;
+                    g_ns_set_new += tick() - tb2;
+                }
             } else {
                 persist_ok = 0;
             }
@@ -776,7 +799,8 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         m->pool = gpool; m->binst = g_draw_binst;
         m->h = h; m->um = g_num_um; m->im = g_num_im; m->set = set;
         m->persist = (uint8_t)(persist_ok && used_persist && set != VK_NULL_HANDLE);
-        m->has_pkg = (uint8_t)has_pkg; m->has_drv0 = (uint8_t)has_drv0;
+        m->has_pkg = (uint8_t)has_pkg; m->has_drv0 = (uint8_t)has_drv0; m->drv0_buf = drv0_buf;
+        m->drv0_pos = 0xff; if (drv0_bi >= 0) for (int j = 0; j < nd; j++) if (dp[j].i == drv0_bi) m->drv0_pos = (uint8_t)j;
         m->img_w0_mask = img_w0_mask; m->img_stor_mask = img_stor_mask;
         m->nrefs = (uint8_t)nrefs; m->nimgs = (uint8_t)nimgs;
         if (nrefs) {

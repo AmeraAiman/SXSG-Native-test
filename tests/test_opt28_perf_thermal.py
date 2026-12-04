@@ -1,6 +1,8 @@
-"""Regression tests for opt28 cross-device thermals, UV-safe FP16 relaxation, and SXSG startup defaults."""
+"""Regression tests for opt28/opt29 cross-device thermals, UV/CS-safe FP16 relaxation, and SXSG startup defaults."""
+import ctypes
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -151,9 +153,35 @@ int main(void) {
         g_soc_c = 55; g_bat_c = 35; g_temp_ts = mock_now;
         g_frame_gpu = 14000000ll; // > 80% of 16.67 ms
         hint_report(9000000ll, 0, 0, mock_now, p60);
-        assert(last_cpu <= p60 * 70 / 100);
-        assert(last_total <= p60 * 95 / 100);
+        assert(last_cpu <= p60 * 65 / 100);
+        assert(last_total <= p60 * 85 / 100);
     }
+
+    // 5. hot_lo clamps GPU report too, and DM_THERMAL_PACE steps 120->60->40->30->120 FPS with hysteresis
+    g_soc_c = 70; g_bat_c = 35; g_temp_ts = mock_now;
+    g_frame_gpu = p60 * 2;
+    hint_report(p60, 0, 0, mock_now, p60);
+    assert(last_gpu <= p60 * 88 / 100);
+
+    setenv("DM_THERMAL_PACE", "1", 1);
+    setenv("DM_ADAPTIVE_FPS", "0", 1);
+    atomic_store(&g_adapt, 0);
+    step_temps(55, 35, p120);
+    step_temps(55, 35, p120);
+    step_temps(55, 35, p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == (uint64_t)p120);
+    step_temps(78, 36, p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == 16666667ull); // 60 fps
+    step_temps(84, 36, p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == 25000000ull); // 40 fps
+    step_temps(89, 36, p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == 33333333ull); // 30 fps
+    step_temps(80, 36, p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == 25000000ull); // hysteresis 80 < 82 -> 40 fps
+    step_temps(75, 36, p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == 16666667ull); // 75 < 77 -> 60 fps
+    step_temps(65, 35, p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == (uint64_t)p120); // back to 120 fps
     return 0;
 }
 '''
@@ -267,6 +295,149 @@ int main(void) {
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             res = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
+class TestOpt29Shadow1080(unittest.TestCase):
+    def test_compute_fp16_texel_math_only_and_real_shader_valid(self):
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        src = SHADER_SRC.read_text(encoding='utf-8')
+        fp16_code = csrc.between(
+            src,
+            'static int spv_fp16_safe_glsl(',
+            'static vkshader_t *vk_shader_q(',
+        )
+        harness = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+''' + fp16_code + r'''
+
+uint32_t *run_cs_fp16(const uint32_t *in, uint32_t nw, uint32_t *out_nw) {
+    setenv("DM_VK_FP16", "1", 1);
+    setenv("DM_VK_FP16_CS", "1", 1);
+    uint32_t *copy = malloc((size_t)nw * 4u);
+    memcpy(copy, in, (size_t)nw * 4u);
+    uint32_t nw2 = nw;
+    uint32_t *res = spv_fp16_relax_ex(copy, &nw2, 1);
+    *out_nw = nw2;
+    return res;
+}
+void free_spv(void *p) { free(p); }
+
+static uint32_t *emit(uint32_t *p, uint16_t op, const uint32_t *ops, uint32_t nops) {
+    *p++ = ((nops + 1u) << 16) | op;
+    if (nops) memcpy(p, ops, nops * 4u);
+    return p + nops;
+}
+
+int main(void) {
+    (void)spv_fp16_relax;
+    setenv("DM_VK_FP16", "1", 1);
+    setenv("DM_VK_FP16_CS", "1", 1);
+    // Synthetic compute SPIR-V:
+    //  1=f32, 2=v2f32, 3=ptr Input v2(sc=1), 4=ptr Workgroup v2(sc=4), 5=ptr StorageBuffer v2(sc=12)
+    //  6=void, 7=main, 8=fn(), 9=label
+    // 10=GlobalInvocationId var (BuiltIn 28), 11=Workgroup var, 12=StorageBuffer var, 13=image, 14=sampled_img
+    // 15=OpLoad GlobalInvocationId, 16=OpFMul coord_mul (coord!), 17=OpFMul wg_store_val,
+    // 18=OpLoad from Workgroup, 19=OpFMul wg_derived, 20=OpFMul ssbo_store_val,
+    // 21=OpImageSampleExplicitLod(img, 16), 22=OpFMul pixel_lit (MUST get RelaxedPrecision),
+    // OpImageWrite(13, coord=16, texel=22)
+    uint32_t buf[512];
+    uint32_t *p = buf;
+    *p++ = 0x07230203u; *p++ = 0x00010300u; *p++ = 0; *p++ = 32; *p++ = 0;
+    p = emit(p, 71, (uint32_t[]){10, 11, 28}, 3);           // Decorate 10 BuiltIn GlobalInvocationId (28)
+    p = emit(p, 22, (uint32_t[]){1, 32}, 2);
+    p = emit(p, 23, (uint32_t[]){2, 1, 2}, 3);
+    p = emit(p, 32, (uint32_t[]){3, 1, 2}, 3);
+    p = emit(p, 32, (uint32_t[]){4, 4, 2}, 3);             // Workgroup (4)
+    p = emit(p, 32, (uint32_t[]){5, 12, 2}, 3);            // StorageBuffer (12)
+    p = emit(p, 19, (uint32_t[]){6}, 1);
+    p = emit(p, 33, (uint32_t[]){8, 6}, 2);
+    p = emit(p, 59, (uint32_t[]){3, 10, 1}, 3);
+    p = emit(p, 59, (uint32_t[]){4, 11, 4}, 3);
+    p = emit(p, 59, (uint32_t[]){5, 12, 12}, 3);
+    p = emit(p, 54, (uint32_t[]){6, 7, 0, 8}, 4);
+    p = emit(p, 248, (uint32_t[]){9}, 1);
+    p = emit(p, 61, (uint32_t[]){2, 15, 10}, 3);
+    p = emit(p, 133, (uint32_t[]){2, 16, 15, 15}, 4);      // coord
+    p = emit(p, 133, (uint32_t[]){2, 17, 15, 15}, 4);      // stored to workgroup -> tainted
+    p = emit(p, 62, (uint32_t[]){11, 17}, 2);
+    p = emit(p, 61, (uint32_t[]){2, 18, 11}, 3);           // loaded from workgroup -> tainted
+    p = emit(p, 133, (uint32_t[]){2, 19, 18, 18}, 4);
+    p = emit(p, 133, (uint32_t[]){2, 20, 15, 15}, 4);      // stored to SSBO -> tainted
+    p = emit(p, 62, (uint32_t[]){12, 20}, 2);
+    p = emit(p, 88, (uint32_t[]){2, 21, 14, 16}, 4);       // sample tex at coord 16
+    p = emit(p, 133, (uint32_t[]){2, 22, 21, 21}, 4);      // pixel shading -> OpImageWrite texel!
+    p = emit(p, 99, (uint32_t[]){13, 16, 22}, 3);
+    p = emit(p, 253, NULL, 0);
+    p = emit(p, 56, NULL, 0);
+
+    uint32_t nw = (uint32_t)(p - buf), out_nw = 0;
+    uint32_t *out = run_cs_fp16(buf, nw, &out_nw);
+    int rel[32] = {0};
+    for (uint32_t i = 5; i < out_nw;) {
+        uint32_t n = out[i] >> 16, op = out[i] & 0xffff;
+        if (op == 71 && n >= 3 && out[i + 2] == 0 && out[i + 1] < 32) rel[out[i + 1]] = 1;
+        i += n;
+    }
+    assert(!rel[16] && !rel[17] && !rel[19] && !rel[20]);
+    assert(rel[22]);
+    free(out);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt29_cs_') as tmp:
+            c = Path(tmp) / 'cs.c'
+            exe = Path(tmp) / 'cs'
+            so = Path(tmp) / 'cs.so'
+            c.write_text(harness, encoding='utf-8')
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            bundle = ROOT / '.work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv'
+            spirv_val = shutil.which('spirv-val') or '/data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865/shader-tools/linux-aarch64/spirv-val'
+            if bundle.exists() and Path(spirv_val).exists():
+                subprocess.run([cc, '-std=gnu11', '-O2', '-shared', '-fPIC', str(c), '-o', str(so)], check=True)
+                lib = ctypes.CDLL(str(so))
+                lib.run_cs_fp16.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+                lib.run_cs_fp16.restype = ctypes.c_void_p
+                lib.free_spv.argtypes = [ctypes.c_void_p]
+                libz = ctypes.CDLL('/data/data/com.termux/files/usr/lib/libzstd.so')
+                libz.ZSTD_decompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+                libz.ZSTD_decompress.restype = ctypes.c_size_t
+                data = bundle.read_bytes()
+                _, _, nent = struct.unpack_from('<4sII', data, 0)
+                checked = 0
+                for idx in range(nent):
+                    key, st, soff, slen, roff, rlen, ssize = struct.unpack_from('<QIIIIII', data, 12 + idx * 32)
+                    if st != 5 or key not in (0x0ac18878bfffc3ea, 0x09cd71217f94dd14):
+                        continue
+                    if ssize:
+                        zbuf = ctypes.create_string_buffer(ssize)
+                        r = libz.ZSTD_decompress(zbuf, ssize, data[soff:soff + slen], slen)
+                        spv = zbuf.raw[:r]
+                    else:
+                        spv = data[soff:soff + slen]
+                    in_nw = len(spv) // 4
+                    out_nw = ctypes.c_uint32()
+                    ptr = lib.run_cs_fp16(spv, in_nw, ctypes.byref(out_nw))
+                    rel_added = (out_nw.value - in_nw) // 3
+                    self.assertGreater(rel_added, 100, f'expected >100 RelaxedPrecision ops for {key:016x}, got {rel_added}')
+                    out_bytes = ctypes.string_at(ptr, out_nw.value * 4)
+                    lib.free_spv(ptr)
+                    spv_path = Path(tmp) / f'{key:016x}.spv'
+                    spv_path.write_bytes(out_bytes)
+                    vr = subprocess.run([spirv_val, '--target-env', 'vulkan1.1', str(spv_path)], capture_output=True, text=True)
+                    self.assertEqual(vr.returncode, 0, vr.stdout + vr.stderr)
+                    checked += 1
+                self.assertEqual(checked, 2)
 
 
 class TestOpt28SxsgDefaults(unittest.TestCase):

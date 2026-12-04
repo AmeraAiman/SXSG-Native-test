@@ -523,11 +523,12 @@ static void spv_fp16_op_range(uint32_t op, uint32_t n, uint32_t *lo, uint32_t *h
         *lo = 3u; *hi = n;
     } else { *lo = 0u; *hi = 0u; }
 }
-static uint32_t *spv_fp16_relax(uint32_t *w, uint32_t *nw_io) {
-    static int on = -1;
+static uint32_t *spv_fp16_relax_ex(uint32_t *w, uint32_t *nw_io, int is_cs) {
+    static int on = -1, on_cs = -1;
     if (on < 0) { const char *e = getenv("DM_VK_FP16"); on = !(e && !atoi(e)); }
+    if (on_cs < 0) { const char *e = getenv("DM_VK_FP16_CS"); on_cs = !(e && !atoi(e)); }
     uint32_t nw = *nw_io;
-    if (!on || !w || nw < 20 || w[0] != 0x07230203u) return w;
+    if (!on || (is_cs && !on_cs) || !w || nw < 20 || w[0] != 0x07230203u) return w;
     uint32_t bound = w[3];
     if (!bound || bound > (1u << 20)) return w;
     uint32_t fn = 0, insert_pos = 0, glsl_ext = 0, f32_ty = 0;
@@ -553,18 +554,21 @@ static uint32_t *spv_fp16_relax(uint32_t *w, uint32_t *nw_io) {
             ptr_root[vid] = vid;
         } else if (op == 71 && n >= 3 && w[i + 1] < bound) {
             if (w[i + 2] == 0) tag[w[i + 1]] |= 2;
-            else if (w[i + 2] == 11 && n >= 4 && w[i + 3] == 15) tag[w[i + 1]] |= 4;   // BuiltIn FragCoord
+            else if (w[i + 2] == 11 && n >= 4 &&
+                     (w[i + 3] == 15 || (is_cs && (w[i + 3] == 26 || w[i + 3] == 27 || w[i + 3] == 28 || w[i + 3] == 29 || w[i + 3] == 41 || w[i + 3] == 4420))))
+                tag[w[i + 1]] |= 4;   // BuiltIn FragCoord / compute invocation IDs
         }
         i += n;
     }
     if (!fn || !insert_pos || !f32_ty) { free(tag); free(ptr_sc); free(ptr_root); return w; }
     uint32_t *ioff = malloc((size_t)(nw - fn) * sizeof(uint32_t));
     if (!ioff) { free(tag); free(ptr_sc); free(ptr_root); return w; }
-    uint32_t ni = 0;
+    uint32_t ni = 0; int has_imgw = 0;
     for (uint32_t i = fn; i < nw;) {
         uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
         if (!n || i + n > nw) break;
         ioff[ni++] = i;
+        if (op == 99) has_imgw = 1;
         if (op == 59 && n >= 4 && w[i + 2] < bound) {
             uint32_t sc = w[i + 3], vid = w[i + 2];
             ptr_sc[vid] = (uint8_t)(sc < 254u ? sc + 1u : 255u);
@@ -576,6 +580,7 @@ static uint32_t *spv_fp16_relax(uint32_t *w, uint32_t *nw_io) {
         }
         i += n;
     }
+    if (is_cs && !has_imgw) { free(ioff); free(tag); free(ptr_sc); free(ptr_root); return w; }
     for (uint32_t k = 0; k < ni; k++) {
         uint32_t i = ioff[k], n = w[i] >> 16, op = w[i] & 0xffff;
         if (op == 87 || op == 88 || op == 91 || op == 92 || op == 95 || op == 98 || op == 105) {
@@ -587,8 +592,8 @@ static uint32_t *spv_fp16_relax(uint32_t *w, uint32_t *nw_io) {
             if (n >= 6 && w[i + 5] < bound) tag[w[i + 5]] |= 8;
             if (n > 7) for (uint32_t j = 7; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 8;
         } else if (op == 99) {
-            if (n >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= 8;
-            if (n >= 4 && w[i + 3] < bound) tag[w[i + 3]] |= 8;
+            if (n >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= 8;   // Coordinate stays FP32; pixel compute Texel output may be FP16
+            if (!is_cs && n >= 4 && w[i + 3] < bound) tag[w[i + 3]] |= 8;
             if (n > 5) for (uint32_t j = 5; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 8;
         } else if ((op >= 207 && op <= 215) || op == 109 || op == 110 || op == 124) {
             for (uint32_t j = 3; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 8;
@@ -602,7 +607,7 @@ static uint32_t *spv_fp16_relax(uint32_t *w, uint32_t *nw_io) {
         } else if (op == 62 && n >= 3) {
             uint32_t dst = w[i + 1], val = w[i + 2];
             uint8_t sc = dst < bound ? ptr_sc[dst] : 0;
-            if ((sc == 13u || sc == 255u) && val < bound) tag[val] |= 8;
+            if ((sc == 13u || sc == 255u || (is_cs && sc == 5u)) && val < bound) tag[val] |= 8;
         } else if (op >= 227 && op <= 244) {
             for (uint32_t j = 3; j < n; j++) if (w[i + j] < bound) tag[w[i + j]] |= 8;
             if (n >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= (4 | 8);
@@ -625,8 +630,11 @@ static uint32_t *spv_fp16_relax(uint32_t *w, uint32_t *nw_io) {
             } else if (op == 61 && n >= 4) {
                 uint32_t res = w[i + 2], ptr = w[i + 3];
                 uint32_t rt = ptr < bound ? ptr_root[ptr] : 0;
+                uint8_t psc = ptr < bound ? ptr_sc[ptr] : 0;
+                if (!psc && rt && rt < bound) psc = ptr_sc[rt];
                 if (res < bound && !(tag[res] & 4) &&
-                    ((ptr < bound && (tag[ptr] & 4)) || (rt && rt < bound && (tag[rt] & 4)))) {
+                    ((is_cs && (psc == 5u || psc == 13u || psc == 255u)) ||
+                     (ptr < bound && (tag[ptr] & 4)) || (rt && rt < bound && (tag[rt] & 4)))) {
                     tag[res] |= 4; changed = 1;
                 }
             } else if (n >= 3 && w[i + 2] < bound && !(tag[w[i + 2]] & 4)) {
@@ -696,6 +704,7 @@ static uint32_t *spv_fp16_relax(uint32_t *w, uint32_t *nw_io) {
     *nw_io = new_nw;
     return out;
 }
+static uint32_t *spv_fp16_relax(uint32_t *w, uint32_t *nw_io) { return spv_fp16_relax_ex(w, nw_io, 0); }
 static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     bundle_auto();
     struct { uint64_t key; uint64_t stage; } hk = {key, (uint64_t)stage};
@@ -777,6 +786,7 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     if (stage == 5) spv_shadow_fast_ssss(w, nw, key);
     if (stage == 1) w = spv_shadow_fast_ao(w, &nw, key);
     if (stage == 1 && !s->depth_repl) w = spv_fp16_relax(w, &nw);
+    else if (stage == 5) w = spv_fp16_relax_ex(w, &nw, 1);
     spv_io_locs(w, nw, &s->in_locs, &s->out_locs);
     if (stage == 0) s->vs_fsq = (uint8_t)spv_is_fsq_vs(w, nw, s->in_locs, s->local[0]);
     VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, NULL, 0, (size_t)nw * 4, w};
