@@ -168,7 +168,15 @@
   - **Снятие искусственного теплового троттлинга (`nxnative/dm/android/perf_android.c`, `settings.tsv`):** `DM_THERMAL_PACE` выключен по умолчанию (`0`, опционально включается через `env.txt`), удалены искусственное растягивание целевого периода `ADPF thermal tier 1/2/3`, занижение `hint_report` (`40-90%` `hot_lo/mid/hi`) и срез рабочих потоков (`max_extra=1`), игнорируются всплески загрузочных экранов (`>= 2.5x` периода), убрав плавающий FPS на 60/120 Гц.
   - **Снижение реального нагрева CPU в хабе и уровнях (`nxnative/dm/android/front_android.c`, `gfx_vk_exec_pipelines.inc`, `gfx_vk_exec_xfb.inc`):** `DM_PIN_GUEST=perf` теперь удерживает рабочие потоки обоих режимов (Shadow и Sonic), а также фоновую компиляцию `vk prewarm` и `vk compute warm` вне 4.32 ГГц Prime-ядер; `temp_watch()` при наличии подсистемных датчиков (`cpuss`/`gpuss`) читает их вместо скачущих одиночных ядер.
   - **Тесты и релизная сборка (`opt36`, `versionCode=40`):** 107/107 тестов в 18 наборах пройдены (`OK`); `libdmhost.so` (`2140 KB`) собран, APK `.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt36.apk` (SHA-256 `1bcea6c5fa2389754f78c7971b935c20d9a1bb9359dbde89aed91fa0a10237bf`) проверен, скопирован в `/sdcard/` и установлен.
-- [ ] **Этап 20 (Опционально):**
+- [x] **Этап 20 (`opt37`, `versionCode=41` — Свет колец/лазеров, охлаждение хаба Shadow без троттлинга и профили `Graphics: Low / Medium / High` для Shadow + Sonic):**
+  - **Возврат света колец, лазеров и свечения объектов (`nxnative/dm/host/loader.c`):** `BloomJob` (`0x16fa398`) и Tonemap bloom (`0x16fc234`) оставлены стоковыми (`ON`) во всех трёх пресетах (`Low` / `Medium` / `High`), а также на флагманах сохранены стоковые `DM_VK_LRZ_TOUCH` и `DM_VK_FP16=0`, не затрагивая исправления чёрной модели Shadow в выборе актов и артефактов взрыва пушки в Space Colony ARK 1.
+  - **Снятие 100+ °C нагрева в хабе без возврата `DM_THERMAL_PACE` (`gfx_vk_exec_xfb.inc`, `gfx_vk_present.c`, `gfx_vk_pipeline_cache.inc`, `front_android.c`, `perf_android.c`):** `DM_SXS_FAST_SSSS=1` возвращён для всех устройств с покадровым атомарным сбросом `g_sxs_ssss_frame_active` / `vk_sxs_ssss_frame_reset()` (пропускает тяжелые проходы `ssss_blur.ps` только в тех кадрах, где реально отработал patched deferred compute `0ac18878bfffc3ea`/`b8615fe92535c6fa`, не ломая выбор актов; `PCACHE_ABI=4`), а в `ADPF hint_report()` устранены ложные `notifyWorkloadIncrease` на простоях (`want_cpu` требует реальную CPU-нагрузку `> 75%`, добавлены `idle_stall` и горячий предел `hot_shadow` без искусственного урезания FPS).
+  - **Реальные 3-уровневые профили `Graphics: Low / Medium / High` для ОБЕИХ игр (`dm.h`, `loader.c`, `overlay_layout.h`, `front_android.c`, `gfx_vk_present.c`, `settings.tsv`):**
+    - Shadow (`29245e5bfa9bc355b168da16e9346b2a`, 14 слов): `Low` (`512x512x2` тени, `DOF2`/`RadialBlur` off, `Bloom` stock), `Medium` (`768x768x3` тени, `DOF2`/`RadialBlur` off, `Bloom` stock), `High` (`1024x1024x4` тени, полный сток).
+    - Sonic (`cf18321e388fe490cdf35e548c70716f`, 3 слова): `Low` (`512x512` тени `0x2282c30`, `g_BlurRate` off `0x228a8e4`, `FXAA` off `0x228b170`), `Medium` (`1024x1024`, blur off, FXAA on), `High` (`2048x2048`, blur on, FXAA on).
+    - Пункт меню `Graphics` (`Low` / `Medium` / `High`, 2-битный сдвиг `OVM_QUALITY_SHIFT=11`, сохранение `graphics=` в `settings.txt` + миграция старого `quality=`, авто-`Low` на `< 2600 МГц`).
+  - **Тесты и релизная сборка (`opt37`, `versionCode=41`):** 104/104 тестов в 18 наборах + проверка всех 14 слов Shadow и 3 слов Sonic по реальным `main.patched.bin` пройдены (`OK`); `libdmhost.so` (`2141 KB`) собран, APK `.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt37.apk` (SHA-256 `87afae4a6eae4319919dbba7ad4d4dca73d9354b70e3f9dd633035c958f2d52d`) проверен, скопирован в `/sdcard/` и установлен.
+- [ ] **Этап 21 (Опционально):**
   - Перенести оффсеты Sonic Generations v0 (`cf18321e388fe490cdf35e548c70716f`) на Sonic v1 (`d91c67509c6aed8d949e33c6b1aee307`), подтягивать при необходимости обновления из `upstream`.
 
 ---
@@ -191,32 +199,32 @@
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 \
   --ndk /data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-  --release --adrenotools --out .work/shadow1080-opt36
+  --release --adrenotools --out .work/shadow1080-opt37
 ```
 
-### Сборка APK `opt36` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
+### Сборка APK `opt37` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/tools/pack_sxsg_apk.py \
-  --libdmhost .work/shadow1080-opt36/libdmhost.so \
-  --adrenotools-dir .work/shadow1080-opt36 \
+  --libdmhost .work/shadow1080-opt37/libdmhost.so \
+  --adrenotools-dir .work/shadow1080-opt37 \
   --sxmp .work/sxsg-opt24/sxsg_mods.bin \
   --shadow-shaders .work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv \
   --sonic-shaders .work/sxsg-sonic-input/01005EA01C0FC001_build/android/shaders.dmsv \
-  --version-code 40 \
-  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt36.apk
+  --version-code 41 \
+  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt37.apk
 ```
 
 ### Проверка целостности и подписи APK
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 /data/data/com.termux/files/home/Android/Sdk/build-tools/36.0.0/apksigner verify \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt36.apk
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt37.apk
 ```
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt36.apk /data/local/tmp/opt36.apk && chmod 644 /data/local/tmp/opt36.apk && pm install -r /data/local/tmp/opt36.apk && rm -f /data/local/tmp/opt36.apk'
+su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt37.apk /data/local/tmp/opt37.apk && chmod 644 /data/local/tmp/opt37.apk && pm install -r /data/local/tmp/opt37.apk && rm -f /data/local/tmp/opt37.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)

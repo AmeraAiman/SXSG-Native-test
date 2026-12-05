@@ -551,7 +551,7 @@ static void cv_button(const ov_canvas *cv, const float b[4], const char *l, int 
 }
 // The pause menu (overlay_layout.h: the rows, the tabs, the slider's track), in the raster's panel rectangle. Its letters are as large as a row allows (0.30 of
 // its height, about 2.7 mm on a 6.7" phone and 3.6 mm on the 8.8" tablet) and smaller only when the widest row would not fit beside its control
-static const char *const OVM_LABELS[OVM_N] = {[OVM_OVERLAY] = "Show gamepad", [OVM_OPACITY] = "Opacity", [OVM_EDIT] = "Edit layout", [OVM_RUMBLE] = "Rumble", [OVM_PAD] = "Face buttons", [OVM_SCHEME] = "Control style", [OVM_FPS] = "Show FPS", [OVM_MODE] = "Resolution (restart)", [OVM_EXPORT] = "Export save", [OVM_IMPORT] = "Import save", [OVM_AUDIO] = "Audio output", [OVM_SCALE] = "3D scale (restart)", [OVM_DRIVER] = "Vulkan driver (restart)", [OVM_TARGET] = "FPS target", [OVM_FSR] = "FSR", [OVM_QUALITY] = "Quality", [OVM_DIAGNOSTICS] = "Diagnostics", [OVM_RESUME] = "Resume", [OVM_TAB] = ""};
+static const char *const OVM_LABELS[OVM_N] = {[OVM_OVERLAY] = "Show gamepad", [OVM_OPACITY] = "Opacity", [OVM_EDIT] = "Edit layout", [OVM_RUMBLE] = "Rumble", [OVM_PAD] = "Face buttons", [OVM_SCHEME] = "Control style", [OVM_FPS] = "Show FPS", [OVM_MODE] = "Resolution (restart)", [OVM_EXPORT] = "Export save", [OVM_IMPORT] = "Import save", [OVM_AUDIO] = "Audio output", [OVM_SCALE] = "3D scale (restart)", [OVM_DRIVER] = "Vulkan driver (restart)", [OVM_TARGET] = "FPS target", [OVM_FSR] = "FSR", [OVM_QUALITY] = "Graphics", [OVM_DIAGNOSTICS] = "Diagnostics", [OVM_RESUME] = "Resume", [OVM_TAB] = ""};
 static const char *const OVM_BUTTONS[OVM_N] = {[OVM_EDIT] = "Edit", [OVM_EXPORT] = "Export", [OVM_IMPORT] = "Import", [OVM_AUDIO] = "Select"};   // the rows that are a button: its word
 static const char *const OVM_RESOLUTIONS[6] = {"1080p", "720p", "540p", "480p", "360p", "900p"};
 static const char *const OVM_SCALES[3] = {"0.50x", "0.75x", "1.00x"};
@@ -559,7 +559,7 @@ static const char *const OVM_DRIVERS[2] = {"System", "Turnip"};
 static const char *const OVM_PADS[2] = {"Position", "Label"};   // a controller's face buttons (front_android.c pad_labels)
 static const char *const OVM_SCHEMES[3] = {"Auto", "Standard", "Classic"};
 static const char *const OVM_FSR_MODES[3] = {"Off", "Low", "High"};
-static const char *const OVM_QUALITIES[2] = {"High", "Performance"};
+static const char *const OVM_QUALITIES[3] = {"Low", "Medium", "High"};
 static void ov_menu_panel(const ov_canvas *cv, int st) {
     float p[4] = {0, 0, (float)cv->w, (float)cv->h}, r[4]; ov_menu_rowrect(p, 0, r);
     float rh = r[3], rw = r[2], gap = rh * 0.35f, sh = rh * 0.40f, sw = sh * 1.85f;
@@ -568,7 +568,7 @@ static void ov_menu_panel(const ov_canvas *cv, int st) {
     for (; is > 1; is--) {   // the widest row: its label, a gap and its control
         float need = 0;
         for (int i = 0; i < OVM_RESUME; i++) {
-            float lw = cv_text_w(OVM_LABELS[i], is), cw = i == OVM_TARGET ? cv_text_w("120 FPS", is) + 2 * sh : i == OVM_DRIVER ? cv_text_w("System only", is) + 2 * sh : i == OVM_SCHEME ? cv_text_w("Standard", is) + 2 * sh : i == OVM_QUALITY ? cv_text_w("Performance", is) + 2 * sh : i == OVM_FSR ? cv_text_w("High", is) + 2 * sh : i == OVM_MODE ? cv_text_w(OVM_RESOLUTIONS[0], is) + 2 * sh : i == OVM_SCALE ? cv_text_w(OVM_SCALES[0], is) + 2 * sh : i == OVM_PAD ? 2 * (cv_text_w(OVM_PADS[0], is) + sh) : OVM_BUTTONS[i] ? cv_text_w(OVM_BUTTONS[i], is) + 2 * sh : sw + gap + cv_text_w("OFF", is);
+            float lw = cv_text_w(OVM_LABELS[i], is), cw = i == OVM_TARGET ? cv_text_w("120 FPS", is) + 2 * sh : i == OVM_DRIVER ? cv_text_w("System only", is) + 2 * sh : i == OVM_SCHEME ? cv_text_w("Standard", is) + 2 * sh : i == OVM_QUALITY ? cv_text_w("Medium", is) + 2 * sh : i == OVM_FSR ? cv_text_w("High", is) + 2 * sh : i == OVM_MODE ? cv_text_w(OVM_RESOLUTIONS[0], is) + 2 * sh : i == OVM_SCALE ? cv_text_w(OVM_SCALES[0], is) + 2 * sh : i == OVM_PAD ? 2 * (cv_text_w(OVM_PADS[0], is) + sh) : OVM_BUTTONS[i] ? cv_text_w(OVM_BUTTONS[i], is) + 2 * sh : sw + gap + cv_text_w("OFF", is);
             need = fmaxf(need, i == OVM_OPACITY ? fmaxf(lw / 0.38f, cv_text_w("80%", is) / 0.14f) : lw + gap + cw + rh * 0.3f);
         }
         if (need <= rw && cv_text_w("Graphics", is) < rw / OVM_TABS - sh) break;
@@ -633,7 +633,8 @@ static void ov_menu_panel(const ov_canvas *cv, int st) {
             float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.30f, bw, rh * 0.60f};
             cv_button(cv, b, val, 0, 0);
         } else if (it == OVM_QUALITY) {
-            int q = (st >> OVM_QUALITY_BIT) & 1;
+            int q = (st >> OVM_QUALITY_SHIFT) & 3;
+            if (q > 2) q = 2;
             const char *val = OVM_QUALITIES[q];
             float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.30f, bw, rh * 0.60f};
             cv_button(cv, b, val, 0, 0);
@@ -1458,6 +1459,7 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
         void vk_pass_report(void); vk_pass_report();
         pe = __atomic_load_n(&g_vkst.ns_exec, __ATOMIC_RELAXED); pd = g_vkst.ns_desc; pp = g_vkst.ns_pipe; ps = g_ns_submit; pb = g_ubd_bytes; pdr = g_vkst.draws; pg = g_gpu_ns; pkn = g_pkg_n; pkb = g_pkg_bytes; pkt = g_pkg_ns; psb = g_ns_set_build; psh = g_ns_set_hash; psn = g_ns_set_new; psm = g_set_memo;
     }
+    { void vk_sxs_ssss_frame_reset(void); vk_sxs_ssss_frame_reset(); }
     if (!im) { no_img++; return present_enqueue(NULL, NULL, n, period); }
     if (im->layout != VK_IMAGE_LAYOUT_GENERAL) { undrawn++; return present_enqueue(NULL, NULL, n, period); }   // never drawn into: nothing to show yet
     shown++; atomic_fetch_add(&g_fps_frames, 1);

@@ -245,6 +245,8 @@ static int gs_split_draw(int prim, uint64_t indirect, uint64_t ibuf, uint64_t in
     if (!gs || (S.sh[1] && (S.sh[1]->in_locs & ~gs->out_locs))) return 0;
     return vk_shader_gs_split_ready(gs) && gs_split_inputs_safe(gs, ibuf, in);
 }
+static _Atomic int g_sxs_ssss_frame_active;
+void vk_sxs_ssss_frame_reset(void) { atomic_store_explicit(&g_sxs_ssss_frame_active, 0, memory_order_relaxed); }
 static int shadow_skip_ssss_draw(void) {
     if ((DM_GAME_PROGRAM_ID & ~0xfffull) != 0x01005EA01C0FC000ull) return 0;
     static int on = -1;
@@ -252,6 +254,7 @@ static int shadow_skip_ssss_draw(void) {
     if (!on) return 0;
     extern int g_vk_sxs_ssss_patched;
     if (__atomic_load_n(&g_vk_sxs_ssss_patched, __ATOMIC_RELAXED) <= 0) return 0;
+    if (!atomic_load_explicit(&g_sxs_ssss_frame_active, memory_order_relaxed)) return 0;
     if (!S.sh[0] || !S.sh[1] || S.sh[0]->key != 0x70fb453fb1b04d2full) return 0;
     static const uint64_t blur_fs[] = {
         0x5466f3f6fd47c9c0ull, 0x9ae6ecad547ee35dull, 0xb94b6a005815d8ceull, 0x8b0743cfd2913773ull,
@@ -611,6 +614,14 @@ static void dispatch(const p_dispatch *d) {
         vkCmdDispatchIndirect(cb, b, o);   // the same snapshot supplies both the dispatch and the shader's group counts
     }
     else vkCmdDispatch(cb, (uint32_t)d->x, (uint32_t)d->y, (uint32_t)d->z);
+#ifdef DM_GAME_PROGRAM_ID
+    if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull &&
+        (cs->key == 0x0ac18878bfffc3eaull || cs->key == 0xb8615fe92535c6faull)) {
+        extern int g_vk_sxs_ssss_patched;
+        if (__atomic_load_n(&g_vk_sxs_ssss_patched, __ATOMIC_RELAXED) > 0)
+            atomic_store_explicit(&g_sxs_ssss_frame_active, 1, memory_order_relaxed);
+    }
+#endif
     vk_pass_ts(1, (uint32_t)d->x, (uint32_t)d->y, PT_DISPATCH, (uint32_t)d->z, 0, 0, cs->key);
     if (!g_x_nodispbar) vk_barrier_compute_after(cb); else vk_barrier_dirty();   // DM_VK_X_NODISPBAR=1 (live, a cost measurement that may draw wrong): no barrier after the dispatch
     if (crumbs_on()) { crumb_t *c = crumb_cur(); if (c->n < 8) { c->k[c->n][0] = 0; c->k[c->n][1] = 0; c->k[c->n][2] = cs->key; c->n++; } crumb_mark(1); }

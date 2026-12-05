@@ -185,9 +185,9 @@ static inline int ov_menu_item(int tab, int row) {
 #define OVT_ST 0x10000   // the mode bits of dm_menu_state, one each: OVT_ST the text entry, OVE_ST the layout editor, OVS_ST the save picker (tests/test_menu_bits.py)
 // Normal menu state also uses bit 19 for the high tab bit and bits 29..30 for target FPS.
 static inline int ov_menu_state_tab(int state) { return ((state >> 8) & 1) | ((state >> 18) & 2); }
-// Graphics-only state bits: FSR 9..10, quality 11, scale 20..21, driver 22, resolution 23..25, diagnostics 26, Turnip allowed 27.
+// Graphics-only state bits: FSR 9..10, graphics preset 11..12, scale 20..21, driver 22, resolution 23..25, diagnostics 26, Turnip allowed 27.
 #define OVM_FSR_SHIFT 9
-#define OVM_QUALITY_BIT 11
+#define OVM_QUALITY_SHIFT 11
 #define OVM_RESOLUTION_SHIFT 23
 #define OVM_DIAGNOSTICS_BIT 26
 static inline int ov_menu_state_fps(int state) { return (state >> 29) & 3; }

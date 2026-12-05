@@ -380,11 +380,13 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     int need_over = !sonic ? 4 : 3;
     int gpu_pct = (hi_rate && sonic) ? 65 : 70;
     int64_t worst = w - pace > g_frame_gpu ? w - pace : g_frame_gpu;
-    // Ignore loading-screen stalls (>2.5x frame period) so shader/asset loads do not boost clocks unnecessarily.
-    over = (worst > thresh && w - pace < target * 250 / 100) ? over + 1 : 0;
-    bool want_cpu = cpu_w > target * 75 / 100 || g_frame_gpu <= target * 70 / 100;
+    // Ignore idle/loading stalls (<1 ms GPU with low CPU) and >2.5x frame stalls so ADPF doesn't peg clocks unnecessarily.
+    int idle_stall = g_frame_gpu < 1000000ll && cpu_w < target * 75 / 100;
+    over = (!idle_stall && worst > thresh && w - pace < target * 250 / 100) ? over + 1 : 0;
+    bool want_cpu = cpu_w > target * 75 / 100;
     bool want_gpu = g_frame_gpu > target * gpu_pct / 100;
-    if (H.increase && over >= need_over && now - last > cool_ns && g_therm_status < 3 && (want_cpu || want_gpu)) {
+    int hot_shadow = !sonic && ((g_soc_c > -100 && g_soc_c >= 78) || (g_bat_c > -100 && g_bat_c >= 40) || g_therm_status >= 2);
+    if (H.increase && !hot_shadow && over >= need_over && now - last > cool_ns && g_therm_status < 3 && (want_cpu || want_gpu)) {
         last = now; int r = H.increase(g_hint, want_cpu, want_gpu, "frame over its period");
         static int n; if (n++ < 5) LOG("[perf] ADPF load increase signalled (work %.1f ms, GPU %.1f ms, target %.1f ms)%s", w / 1e6, g_frame_gpu / 1e6, target / 1e6, r ? " refused" : "");
     }
