@@ -20,7 +20,20 @@ VK_FNS(DEFINE) VK_DEV_FNS(DEFINE)
 /* SLOTS */
 static vkpool_t g_pool[MAXPOOL]; static int g_npool, g_pool_ord[MAXPOOL]; static uint32_t g_pool_gen;
 static pthread_rwlock_t g_pool_mu = PTHREAD_RWLOCK_INITIALIZER;
-static uint64_t g_set_epoch = 1, g_tex_gen, g_samp_gen, g_num_um, g_num_im, g_ubolog_key, g_tex_sseq;
+uint64_t g_tex_gen, g_view_drop_gen = 1, g_pkg_rel_gen = 1;
+static uint64_t g_set_epoch = 1, g_samp_gen, g_num_um, g_num_im, g_ubolog_key, g_tex_sseq, g_tex_frame;
+static uint16_t g_ssbo_nonzero[6]; static int g_persist_desc, g_samp_snap;
+static uint64_t g_cross[4];
+uint64_t nvn_dirty_now(void) { return 1; }
+uint64_t vk_sys_ram_mb(void) { return 8192; }
+uint64_t vk_persist_pool_gen(void) { return 1; }
+int vk_persist_pool_rotate(void) { return 1; }
+void vk_persist_pool_mark_used(void) {}
+VkDescriptorSet vk_alloc_persist_set(VkDescriptorSetLayout l) { (void)l; abort(); }
+int vk_pdrv_get(const void *p, size_t n, uint64_t h, VkBuffer *b, VkDeviceSize *o) { (void)p; (void)n; (void)h; (void)b; (void)o; abort(); }
+VkBuffer vk_drv0_const_buffer(void) { abort(); }
+void vk_watch(const vkimg_t *im, const char *what) { (void)im; (void)what; }
+uint64_t mtl_last_fence(void) { return 0; }
 static int g_x_nosetmemo, g_tracing, g_var_now, g_x_nosetc, g_x_nodrvc, g_x_setverify, g_x_nodispbar;
 int g_x_inflkeep;   // gfx_vk_exec.c's (vk_ubd_land reads it)
 int g_ubd_heap = 1;   // gfx_vk_exec.c's (vk_sub_update reads it)
@@ -39,7 +52,7 @@ typedef struct { int n; uint64_t k[8][3]; } crumb_t;
 static int crumbs_on(void) { return 0; }
 static crumb_t *crumb_cur(void) { abort(); }
 static void crumb_mark(int n) { abort(); }
-void vk_pass_ts(int a, uint32_t b, uint32_t c, uint32_t d, uint32_t e) {}
+void vk_pass_ts(int a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint64_t f, uint64_t g, uint64_t h) {}
 int vk_readback_ranges(void) { return 0; }
 void vk_readback_unknown(void) { abort(); }
 void vk_gpu_wrote(uint64_t a, uint64_t n) {}
@@ -50,12 +63,12 @@ static void shader_cpu_ready(const vkshader_t *s,int stage) {
     for(int i=0;i<s->nbind;i++) assert(s->b[i].kind!=RK_SBUF_UBO && s->b[i].kind!=RK_TEX_UBO && s->b[i].samp!=RS_UBO);
 }
 static uint32_t ubo_word(int a, int b, int c) { abort(); }
-static void cbuf_desc(int a, const vkshader_t *s, const dmsv_bind *b, VkDescriptorBufferInfo *d) { abort(); }
+static void cbuf_desc(int a, const vkshader_t *s, const dmsv_bind *b, VkDescriptorBufferInfo *d, int *scratch) { abort(); }
 void vk_shader_c1(vkshader_t *s, VkBuffer *b, VkDeviceSize *o, VkDeviceSize *n) { abort(); }
 VkBuffer vk_support_buffer(void) { abort(); }
 VkBuffer vk_zero_buffer(void) { abort(); }
 static void vk_cross(int k, uint64_t a, uint64_t n, const vkpool_t *p) { abort(); }
-static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImageInfo *i, int storage) { abort(); }
+static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImageInfo *i, int storage, vkimg_t **im, int *pk) { abort(); }
 VkSampler vk_samp_by_id(int id) { abort(); }
 VkSampler vk_dummy_sampler(void) { abort(); }
 vkimg_t *vk_tex_by_id(int id, const view_t **v, const tex_t **t) { abort(); }
@@ -188,6 +201,7 @@ static void make_pool(uint64_t lo, uint64_t hi, uint64_t base, uint64_t end, uin
 static void produce(uint64_t addr, const uint32_t values[3]) {
     for (int i = 0; i < 3; i++) { VkBuffer b; VkDeviceSize o; assert(vk_buf_at(addr + 4*i, 4, &b, &o));
         Event *e = event(PRODUCE); e->dst=b; e->copy.dstOffset=o; e->copy.size=4; e->values[0]=values[i]; }
+    vk_barrier_dirty();   // the synthetic producer writes outside the production state tracker
 }
 static dmsv_bind binds[] = {
     {.kind=RK_DRV,.desc=RD_UBO,.binding=7,.count=1,.reg=0},
@@ -198,41 +212,107 @@ static vkshader_t noc0 = {.key=13,.dsl=(VkDescriptorSetLayout)2,.nbind=1,.b=bind
 static uint32_t cpu_args[8];
 static const uint32_t a[3]={7,3,2}, b[3]={11,5,1};
 static void invoke(uint64_t addr) { p_dispatch d = {.ind=addr}; dispatch(&d); }
-static void setup(int dynamic) {
+static void setup(int dynamic, int narrow) {
+    setenv("DM_VK_NARROW_BAR", narrow ? "1" : "0", 1);
     vkCreateBuffer=create_buffer; vkGetBufferMemoryRequirements=requirements; vkAllocateMemory=allocate; vkBindBufferMemory=bind_memory; vkMapMemory=map_memory;
     vkUpdateDescriptorSets=update_sets; vkCmdPipelineBarrier=pipeline_barrier; vkCmdCopyBuffer=copy_buffer;
     vkCmdBindPipeline=bind_pipeline; vkCmdBindDescriptorSets=bind_sets; vkCmdDispatch=direct_dispatch; vkCmdDispatchIndirect=indirect_dispatch;
     V.props.limits.minUniformBufferOffsetAlignment=256; V.props.limits.minStorageBufferOffsetAlignment=256;
     g_cur=0; S.sh[5]=&shader; S.tex[5][0]=0x5678; S.tex[0][0]=0x1234;
+    g_ssbo_nonzero[0]=1;   // exercise the transient driver cache; no real constant buffer in this sink
     if (dynamic) { memset(shader.dyn,1,3); shader.ndyn=3; noc0.dyn[0]=1; noc0.ndyn=1; }
 }
+static void indirect_barrier_scopes(int narrow) {
+    VkCommandBuffer cb=vk_cmd();
+    for (int state=2; state<=5; state++) {
+        nevent=0; vk_barrier_dirty();
+        if (state==2) vk_barrier_gfx_pass_end_ex(cb,1);
+        if (state==3) vk_barrier_gfx_pass_end_ex(cb,0);
+        if (state==4) vk_barrier_compute_after(cb);
+        if (state==5) vk_barrier_transfer_after(cb);
+        vk_barrier_compute_before(cb,1);
+        assert(nevent && events[nevent-1].op==BARRIER);
+        Event *e=&events[nevent-1];
+        assert(e->to & (VK_PIPELINE_STAGE_TRANSFER_BIT|VK_PIPELINE_STAGE_ALL_COMMANDS_BIT));
+        assert(e->barrier.dstAccessMask & (VK_ACCESS_TRANSFER_READ_BIT|VK_ACCESS_MEMORY_READ_BIT));
+        if (narrow) {
+            nevent=0; vk_barrier_gfx_pass_end_ex(cb,0); vk_barrier_compute_before(cb,0);
+            assert(nevent==1 && !(events[0].to & VK_PIPELINE_STAGE_TRANSFER_BIT));
+            assert(!(events[0].barrier.dstAccessMask & VK_ACCESS_TRANSFER_READ_BIT));
+        }
+    }
+}
+static void memo_diagnostic(void) {
+    vkshader_t target={.key=12345}, other[MEMO_WAYS]={{0}};
+    uint32_t offsets[96]={0}; int bk_out=0, way_out=0; unsigned bk=memo_bucket(&target);
+    memset(g_smemo,0,sizeof g_smemo); memset(g_set_memo_stats,0,sizeof g_set_memo_stats);
+    g_prof_on=1;
+    assert(!set_memo_get(0,&target,offsets,&bk_out,&way_out));
+    assert(g_set_memo_stats[0][3]==1);
+    for(int i=0;i<MEMO_WAYS;i++)g_smemo[0][bk][i].s=&other[i];
+    assert(!set_memo_get(0,&target,offsets,&bk_out,&way_out));
+    assert(g_set_memo_stats[0][2]==1);
+    set_memo_t *m=&g_smemo[0][bk][0]; m->s=&target; m->tex=g_tex_gen+1;
+    assert(!set_memo_get(0,&target,offsets,&bk_out,&way_out));
+    assert(g_set_memo_stats[0][1]==1);
+    m->tex=g_tex_gen; m->samp=g_samp_gen; m->pool=vk_pool_gen();
+    m->binst=g_draw_binst; m->epoch=g_set_epoch;
+    assert(set_memo_get(0,&target,offsets,&bk_out,&way_out));
+    assert(g_set_memo_stats[0][0]==1);
+    g_prof_on=0; assert(set_memo_get(0,&target,offsets,&bk_out,&way_out));
+    for(int i=0;i<4;i++)assert(g_set_memo_stats[0][i]==1);
+}
+static void memo_eviction_diagnostic(void) {
+    vkshader_t shaders[MEMO_WAYS+1]; uint32_t offsets[96]={0};
+    memset(shaders,0,sizeof shaders); memset(g_smemo,0,sizeof g_smemo);
+    memset(g_smemo_next,0,sizeof g_smemo_next); memset(g_smemo_last,0,sizeof g_smemo_last);
+    memset(g_set_memo_stats,0,sizeof g_set_memo_stats);
+    g_prof_on=1; memo_diag_set(1);
+    for(int i=0;i<MEMO_WAYS+1;i++) {
+        shaders[i].key=(uint64_t)i*64; shaders[i].dsl=(VkDescriptorSetLayout)1;
+        assert(memo_bucket(&shaders[i])==0);
+        cached_stage(0,&shaders[i],offsets);
+    }
+    assert(g_set_memo_stats[0][4]==1 && g_set_memo_stats[0][5]==0);
+    cached_stage(0,&shaders[0],offsets);
+    assert(g_set_memo_stats[0][4]==2 && g_set_memo_stats[0][5]==1);
+    memo_diag_set(0); memo_diag_set(1); assert(!g_memo_last_evicted[0][0]);
+    g_prof_on=0;
+}
+static int last_dispatch_index(void) { for (int i=nevent-1; i>=0; i--) if (events[i].op==DISPATCH) return i; abort(); }
 int main(int argc, char **argv) {
-    assert(argc==3); setup(atoi(argv[2])); uint64_t addr=(uintptr_t)cpu_args;
-    if (!strcmp(argv[1],"counts") || !strcmp(argv[1],"lifetime")) {
+    assert(argc==4); setup(atoi(argv[2]),atoi(argv[3])); uint64_t addr=(uintptr_t)cpu_args;
+    if (!strcmp(argv[1],"memo_evictions")) {
+        memo_eviction_diagnostic();
+    } else if (!strcmp(argv[1],"memo_stats")) {
+        memo_diagnostic();
+    } else if (!strcmp(argv[1],"barriers")) {
+        indirect_barrier_scopes(atoi(argv[3]));
+    } else if (!strcmp(argv[1],"counts") || !strcmp(argv[1],"lifetime")) {
         make_pool(addr,addr+sizeof cpu_args,addr,addr+sizeof cpu_args,64);
         uint32_t offsets[96]; VkDescriptorSet graphics=cached_stage(0,&shader,offsets);
         VkDescriptorBufferInfo gd=descriptor((unsigned)(uintptr_t)graphics,7,offsets);
         p_dispatch zero={0}, direct={.x=2,.y=4,.z=6};
-        dispatch(&zero); Event zero_before=events[nevent-2];
-        dispatch(&direct); Event before=events[nevent-2];
-        produce(addr,a); invoke(addr); int first_i=nevent-2; Event first=events[first_i];
-        produce(addr,b); invoke(addr); int second_i=nevent-2; Event second=events[second_i];
-        dispatch(&direct); Event after=events[nevent-2];
-        dispatch(&zero); Event zero_after=events[nevent-2];
+        dispatch(&zero); Event zero_before=events[last_dispatch_index()];
+        dispatch(&direct); Event before=events[last_dispatch_index()];
+        produce(addr,a); invoke(addr); int first_i=last_dispatch_index(); Event first=events[first_i];
+        produce(addr,b); invoke(addr); int second_i=last_dispatch_index(); Event second=events[second_i];
+        dispatch(&direct); Event after=events[last_dispatch_index()];
+        dispatch(&zero); Event zero_after=events[last_dispatch_index()];
         assert(zero_before.c0[0].buffer==zero_after.c0[0].buffer && zero_before.c0[0].offset==zero_after.c0[0].offset);
         assert(before.op==DISPATCH && first.op==DISPATCH && second.op==DISPATCH && after.op==DISPATCH);
         assert(first.c0[0].buffer!=second.c0[0].buffer || first.c0[0].offset!=second.c0[0].offset);
         assert(before.c0[0].buffer==after.c0[0].buffer && before.c0[0].offset==after.c0[0].offset);
         assert(before.c2.buffer==first.c2.buffer && before.c2.offset==first.c2.offset);
         assert(first.c2.buffer==second.c2.buffer && first.c2.offset==second.c2.offset);
-        S.sh[5]=&noc0; produce(addr,a); invoke(addr); assert(events[nevent-2].nc0==0);
+        S.sh[5]=&noc0; produce(addr,a); invoke(addr); assert(events[last_dispatch_index()].nc0==0);
         assert(cpu_args[0]==0 && cpu_args[1]==0 && cpu_args[2]==0);
         if (!strcmp(argv[1],"lifetime")) { g_slot[0].fence=1; slot_recycle(&g_slot[0]); assert(waited==1 && g_slot[0].blk[0].used==0); }
         else run_gpu();
         assert(*(uint32_t *)(buffer(gd.buffer)->bytes+gd.offset+0x644)==0);
         assert(*(uint64_t *)(buffer(first.c2.buffer)->bytes+first.c2.offset+0x20)==0x5678);
         assert(!memcmp(events[first_i].values,a,12)); assert(!memcmp(events[second_i].values,b,12));
-        assert(!memcmp(events[nevent-2].values,a,12));
+        assert(!memcmp(events[last_dispatch_index()].values,a,12));
         assert(!memcmp(buffer(zero_before.c0[0].buffer)->bytes+zero_before.c0[0].offset+0x200,(uint32_t[3]){0,0,0},12));
         assert(ndispatch==7 && ncopies==3);
     } else if (!strcmp(argv[1],"two") || !strcmp(argv[1],"three")) {
@@ -241,7 +321,7 @@ int main(int argc, char **argv) {
         make_pool(addr+4,addr+(three?8:12),addr,addr+12,128);
         if (three) { make_pool(addr+8,addr+12,addr,addr+12,256); S.sh[5]=&noc0; }
         produce(addr,a); invoke(addr); assert(ndispatch==1); run_gpu();
-        Event *e=&events[nevent-2]; assert(!memcmp(e->values,a,12)); assert(ncopies==(three?3:2));
+        Event *e=&events[last_dispatch_index()]; assert(!memcmp(e->values,a,12)); assert(ncopies==(three?3:2));
     } else if (!strcmp(argv[1],"invalid")) {
         make_pool(addr,addr+4,addr,addr+12,64); // remaining eight bytes unmapped
         invoke(addr); invoke(addr+1); invoke(UINT64_MAX-3); invoke(addr-4);
@@ -254,7 +334,7 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[1],"deferred")) {
         make_pool(addr,addr+sizeof cpu_args,addr,addr+sizeof cpu_args,64); S.pass_open=1;
         vk_sub_update(addr,a,12); assert(!ncopies); invoke(addr); assert(!S.pass_open && ndispatch==1); run_gpu();
-        assert(!memcmp(events[nevent-2].values,a,12)); assert(cpu_args[0]==0);
+        assert(!memcmp(events[last_dispatch_index()].values,a,12)); assert(cpu_args[0]==0);
     } else abort();
     return 0;
 }

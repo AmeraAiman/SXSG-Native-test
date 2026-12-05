@@ -331,6 +331,7 @@ void vk_init(void) {
       V.sg_size = sg.subgroupSize; V.sg_stages = sg.supportedStages; V.sg_ops = sg.supportedOperations; V.sg_quad_all = sg.quadOperationsInAllStages;
       V.sg_min = sc.minSubgroupSize ? sc.minSubgroupSize : sg.subgroupSize; V.sg_max = sc.maxSubgroupSize ? sc.maxSubgroupSize : sg.subgroupSize; V.sg_maxwgs = sc.maxComputeWorkgroupSubgroups;
       uint32_t pinnable = ctl ? sc.requiredSubgroupSizeStages : 0, st = pinnable & (VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT);
+      V.sg_control_stages = pinnable;
       VKLOG("subgroups: size %u (%u-%u), stages %#x, ops %#x, quad all stages %s, pinnable %#x", V.sg_size, V.sg_min, V.sg_max, V.sg_stages, V.sg_ops, V.sg_quad_all ? "yes" : "no", pinnable);
       const char *e = getenv("DM_VK_SUBGROUP_PIN"); uint32_t pin = e ? (uint32_t)atoi(e) : 0;
       if (pin && (!st || (pin & (pin - 1)) || pin < V.sg_min || pin > V.sg_max)) VKLOG("[RED] DM_VK_SUBGROUP_PIN=%u: the device cannot pin fragment or compute shaders to it (sizes %u-%u, pinnable stages %#x): the driver picks", pin, V.sg_min, V.sg_max, pinnable);
@@ -385,6 +386,30 @@ const void *vk_sg_pin(VkShaderStageFlagBits stage, const uint32_t *local) {
     // a compute workgroup must fit in maxComputeWorkgroupSubgroups subgroups of the pinned size (VUID-VkPipelineShaderStageCreateInfo-pNext-02756): a larger one keeps the driver's size
     if (local && (uint64_t)local[0] * local[1] * local[2] > (uint64_t)V.sg_pin.requiredSubgroupSize * V.sg_maxwgs) return NULL;
     return &V.sg_pin;
+}
+const void *vk_sxs_tile_sg_pin(uint64_t key, const uint32_t *local) {
+    // Qualcomm Adreno GPUs reporting subgroupSize 128 (range 64-128, e.g. Adreno 618/650/730) can run
+    // 64-invocation (8x8) ballot shaders as half-active 128-lane waves; pin these two Shadow tiled
+    // deferred shaders to 64 lanes across Adreno devices while keeping Adreno 830 (sg_size 64) untouched.
+    // DM_SXS_TILE_SUBGROUP=0 restores the driver choice.
+    if ((DM_GAME_PROGRAM_ID & ~0xfffull) != 0x01005EA01C0FC000ull ||
+        (key != 0x0ac18878bfffc3eaull && key != 0xb8615fe92535c6faull)) return NULL;
+    const char *e = getenv("DM_SXS_TILE_SUBGROUP");
+    if (e && strcmp(e, "auto") && strcmp(e, "1") && strcmp(e, "64")) return NULL;
+    const char *global_pin = getenv("DM_VK_SUBGROUP_PIN");
+    if (V.props.vendorID != 0x5143u || V.sg_size != 128u ||
+        V.sg_min > 64u || V.sg_max < 64u || !(V.sg_control_stages & VK_SHADER_STAGE_COMPUTE_BIT) ||
+        (global_pin && atoi(global_pin) != 0) || (V.sg_pin_stages & VK_SHADER_STAGE_COMPUTE_BIT) || !local ||
+        local[0] != 8u || local[1] != 8u || local[2] != 1u ||
+        (uint64_t)local[0] * local[1] * local[2] > 64ull * V.sg_maxwgs) return NULL;
+    static const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo pin = {
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, NULL, 64u
+    };
+    static int logged;
+    if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+        VKLOG("SXSG tiled deferred shader %016llx: required subgroup 64 for 8x8 workgroups (Adreno GPU %#x reported subgroupSize %u; DM_SXS_TILE_SUBGROUP=0 disables)",
+              (unsigned long long)key, V.props.deviceID, V.sg_size);
+    return &pin;
 }
 
 // ---------------- memory pools ----------------
@@ -1227,16 +1252,16 @@ static VkCommandBuffer g_slot_main_cb(void) { return g_slot[g_cur].main; }
 // DM_VK_PASS_TIMES=1: a timestamp before and after every render pass (the replay's per-frame line then lists the passes that cost the most GPU time)
 enum { PASSQ = 512 };   // passes (and dispatches) timed per submission
 static VkQueryPool g_pq; static int g_pq_on = -1;
-typedef struct { uint32_t w, h, fmt, draws, fidx; } pass_meta;   // fidx: the pass's place in its frame (submissions are cut every DM_VK_CB_DRAWS draws)
+typedef struct { uint32_t w, h, fmt, draws, fidx; uint64_t vs, fs, cs; } pass_meta;   // shader keys are diagnostic-only; a render pass reports its last bound shaders
 enum { FPASSQ = 512 }; static int g_fpass;   // passes of the frame so far
 void vk_pass_frame(void) { g_fpass = 0; }   // a present: the next pass is the frame's first
 static pass_meta g_pmeta[NSLOT][PASSQ]; static int g_npass[NSLOT];
 static double g_pacc[FPASSQ]; static uint32_t g_pcnt[FPASSQ]; static pass_meta g_plast[FPASSQ]; static int g_pmax;   // by the pass's place in its frame (the completion thread adds)
 static int pass_times_on(void) { if (g_pq_on < 0) { const char *e = getenv("DM_VK_PASS_TIMES"); g_pq_on = e && atoi(e); } return g_pq_on && g_pq; }
-void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws) {
+void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws, uint64_t vs, uint64_t fs, uint64_t cs) {
     if (!pass_times_on() || g_cur < 0) return; int *n = &g_npass[g_cur]; if (*n >= PASSQ) return;
     vkCmdWriteTimestamp(g_slot_main_cb(), end ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, g_pq, (uint32_t)(g_cur * PASSQ * 2 + *n * 2 + end));
-    if (end) { g_pmeta[g_cur][*n] = (pass_meta){w, h, fmt, draws, (uint32_t)(g_fpass < FPASSQ - 1 ? g_fpass : FPASSQ - 1)}; (*n)++; g_fpass++; }
+    if (end) { g_pmeta[g_cur][*n] = (pass_meta){.w=w, .h=h, .fmt=fmt, .draws=draws, .fidx=(uint32_t)(g_fpass < FPASSQ - 1 ? g_fpass : FPASSQ - 1), .vs=vs, .fs=fs, .cs=cs}; (*n)++; g_fpass++; }
 }
 void vk_pass_report(void) {   // the most expensive passes since the last report, then the counters start again
     if (!pass_times_on()) return;
@@ -1245,8 +1270,8 @@ void vk_pass_report(void) {   // the most expensive passes since the last report
     double tot = 0; for (int i = 0; i < m; i++) if (g_pcnt[i]) tot += g_pacc[i] / g_pcnt[i];
     char b[3000]; int o = snprintf(b, sizeof b, "passes by GPU time (%d passes, %.2f ms in passes per frame):", m, tot);
     for (int i = 0; i < m && i < 20 && o < (int)sizeof b - 80; i++) { int k = idx[i]; if (!g_pcnt[k]) continue;
-        if (g_plast[k].fmt == PT_DISPATCH) o += snprintf(b + o, sizeof b - (size_t)o, " #%d %.2f ms (dispatch %ux%ux%u);", k, g_pacc[k] / g_pcnt[k], g_plast[k].w, g_plast[k].h, g_plast[k].draws);
-        else o += snprintf(b + o, sizeof b - (size_t)o, " #%d %.2f ms (%ux%u fmt %u, %u draws over %u px wide);", k, g_pacc[k] / g_pcnt[k], g_plast[k].w, g_plast[k].h, g_plast[k].fmt, g_plast[k].draws & 0xffff, g_plast[k].draws >> 16); }
+        if (g_plast[k].fmt == PT_DISPATCH) o += snprintf(b + o, sizeof b - (size_t)o, " #%d %.2f ms (dispatch %ux%ux%u cs %016llx);", k, g_pacc[k] / g_pcnt[k], g_plast[k].w, g_plast[k].h, g_plast[k].draws, (unsigned long long)g_plast[k].cs);
+        else o += snprintf(b + o, sizeof b - (size_t)o, " #%d %.2f ms (%ux%u fmt %u, %u draws over %u px wide vs %016llx fs %016llx);", k, g_pacc[k] / g_pcnt[k], g_plast[k].w, g_plast[k].h, g_plast[k].fmt, g_plast[k].draws & 0xffff, g_plast[k].draws >> 16, (unsigned long long)g_plast[k].vs, (unsigned long long)g_plast[k].fs); }
     { extern uint64_t g_nvn_discards[2]; static uint64_t pd0, pd1; o += snprintf(b + o, sizeof b - (size_t)o, " discards since: colour %llu, depth %llu", (unsigned long long)(g_nvn_discards[0] - pd0), (unsigned long long)(g_nvn_discards[1] - pd1)); pd0 = g_nvn_discards[0]; pd1 = g_nvn_discards[1]; }
     VKLOG("%s", b);
     memset(g_pacc, 0, sizeof g_pacc); memset(g_pcnt, 0, sizeof g_pcnt); g_pmax = 0;
@@ -1702,9 +1727,12 @@ void vk_img_barrier_dedup(VkCommandBuffer cb) {
 void vk_barrier_compute_before(VkCommandBuffer cb, int indirect) {
     if (!narrow_bar_on()) { vk_img_barrier_dedup(cb); tl_bar_state = 0; return; }
     if (cb == tl_bar_cb && tl_bar_state == 1) { tl_bar_state = 0; return; }
-    VkPipelineStageFlags dst_st = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | (indirect ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT : 0);
+    // Indirect dispatch first copies its argument words to the c0 scratch
+    // buffer; the source therefore needs visibility to TRANSFER as well.
+    VkPipelineStageFlags dst_st = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+        (indirect ? (VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT) : 0);
     VkAccessFlags dst_ac = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_UNIFORM_READ_BIT |
-        (indirect ? VK_ACCESS_INDIRECT_COMMAND_READ_BIT : 0);
+        (indirect ? (VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT) : 0);
     if (cb == tl_bar_cb && tl_bar_state == 3) {
         VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL,
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, dst_ac};
@@ -1782,7 +1810,7 @@ void vk_barrier_present(VkCommandBuffer cb, int use_cas) {
         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
         use_cas ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_TRANSFER_READ_BIT};
     vkCmdPipelineBarrier(cb,
-        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
         use_cas ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_TRANSFER_BIT,
         0, 1, &b, 0, NULL, 0, NULL);
 }
@@ -2048,8 +2076,23 @@ uint64_t guest_ns(void);
 static uint64_t gpu_ticks(void) { uint64_t g = guest_ns(); if (!g) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); g = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; } return g * 12 / 625; }
 // GPU time per NVN frame (the sum of its submissions' timestamp spans), for the timing line's GPU column: the frame a submission belongs to is the one being replayed
 static uint64_t g_cur_frame, g_frame_gpu[64], g_frame_gpu_of[64];
+// Completion publishes these counters while frame timing and ADPF read them.
+// A slot's frame tag and accumulated time must be read as one snapshot.
+static pthread_mutex_t g_frame_gpu_mu = PTHREAD_MUTEX_INITIALIZER;
+static void gpu_frame_add(uint64_t f, uint64_t ns) {
+    unsigned k = (unsigned)(f % 64);
+    pthread_mutex_lock(&g_frame_gpu_mu);
+    if (g_frame_gpu_of[k] != f + 1) { g_frame_gpu[k] = 0; g_frame_gpu_of[k] = f + 1; }
+    g_frame_gpu[k] += ns;
+    pthread_mutex_unlock(&g_frame_gpu_mu);
+}
 void mtl_set_frame(uint64_t f) { __atomic_store_n(&g_cur_frame, f, __ATOMIC_RELAXED); }
-double mtl_gpu_ms(uint64_t f) { return g_frame_gpu_of[f % 64] == f + 1 ? g_frame_gpu[f % 64] / 1e6 : -1; }
+double mtl_gpu_ms(uint64_t f) {
+    pthread_mutex_lock(&g_frame_gpu_mu);
+    double ms = g_frame_gpu_of[f % 64] == f + 1 ? g_frame_gpu[f % 64] / 1e6 : -1;
+    pthread_mutex_unlock(&g_frame_gpu_mu);
+    return ms;
+}
 double vk_gpu_ms_recent(void) {   // the latest finished frame's GPU time among the last 8 (-1: none known)
     uint64_t f = __atomic_load_n(&g_cur_frame, __ATOMIC_RELAXED);
     for (uint64_t k = 2; k < 8 && k <= f; k++) { double g = mtl_gpu_ms(f - k); if (g >= 0) return g; }
@@ -2066,8 +2109,8 @@ static void pass_spike_flush(void) {
         for (int i = 0; i < g_nsf && i < 6; i++) for (int j = i + 1; j < g_nsf; j++) if (g_sf[j].ms > g_sf[i].ms) { __typeof__(g_sf[0]) x = g_sf[i]; g_sf[i] = g_sf[j]; g_sf[j] = x; }
         char b[1200]; int o = snprintf(b, sizeof b, "GPU spike: frame %llu, %.2f ms in %d passes and dispatches (frame GPU %.2f ms, %.2f outside them):", (unsigned long long)g_sf_frame, g_sf_tot, g_nsf, fg, fg - g_sf_tot);
         for (int i = 0; i < g_nsf && i < 6 && o < (int)sizeof b - 100; i++) { const pass_meta *m = &g_sf[i].m;
-            if (m->fmt == PT_DISPATCH) o += snprintf(b + o, sizeof b - (size_t)o, " #%u %.2f ms (dispatch %ux%ux%u);", m->fidx, g_sf[i].ms, m->w, m->h, m->draws);
-            else o += snprintf(b + o, sizeof b - (size_t)o, " #%u %.2f ms (%ux%u fmt %u, %u draws);", m->fidx, g_sf[i].ms, m->w, m->h, m->fmt, m->draws & 0xffff); }
+            if (m->fmt == PT_DISPATCH) o += snprintf(b + o, sizeof b - (size_t)o, " #%u %.2f ms (dispatch %ux%ux%u cs %016llx);", m->fidx, g_sf[i].ms, m->w, m->h, m->draws, (unsigned long long)m->cs);
+            else o += snprintf(b + o, sizeof b - (size_t)o, " #%u %.2f ms (%ux%u fmt %u, %u draws vs %016llx fs %016llx);", m->fidx, g_sf[i].ms, m->w, m->h, m->fmt, m->draws & 0xffff, (unsigned long long)m->vs, (unsigned long long)m->fs); }
         VKLOG("%s", b);
     }
     g_nsf = 0; g_sf_tot = 0;
@@ -2081,8 +2124,8 @@ static void *completion_main(void *a) {
         if (V.has_timeline) wait_fence(c->fence); else { VkResult r = vkWaitForFences(V.dev, 1, &g_fring[c->fence % NFRING], VK_TRUE, UINT64_MAX); if (r != VK_SUCCESS) die("[vk] GPU fence wait did not complete: %d", r); }
         if (g_shadow_pools && c->rslot >= 0) pools_copy_back(&g_slot[c->rslot]);
         if (g_tsq && c->slot >= 0) { uint64_t t[2]; if (vkGetQueryPoolResults(V.dev, g_tsq, 2 * (uint32_t)c->slot, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && t[1] > t[0])
-            { uint64_t ns = (uint64_t)((double)(t[1] - t[0]) * V.props.limits.timestampPeriod); g_gpu_ns += ns; int k = (int)(c->frame % 64);
-              if (g_frame_gpu_of[k] != c->frame + 1) { g_frame_gpu[k] = 0; g_frame_gpu_of[k] = c->frame + 1; } g_frame_gpu[k] += ns; } }
+            { uint64_t ns = (uint64_t)((double)(t[1] - t[0]) * V.props.limits.timestampPeriod); g_gpu_ns += ns;
+              gpu_frame_add(c->frame, ns); } }
         if (g_pq && pass_times_on() && c->slot >= 0) {   // this submission's passes
             int np = c->npass; uint64_t t[PASSQ * 2];
             if (c->frame != g_sf_frame) { pass_spike_flush(); g_sf_frame = c->frame; }

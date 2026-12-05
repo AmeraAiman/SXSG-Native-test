@@ -142,7 +142,7 @@ class GameMode(unittest.TestCase):
             with self.subTest(gl=gl), tempfile.TemporaryDirectory(prefix='nx2a_game_pipeline_') as temp:
                 t = Path(temp); p = object.__new__(pipeline.Port)
                 p.g = SimpleNamespace(); p.app_name = 'Synthetic'; p.pkg_ver = 'v0'; p.package = 'org.nx2a.probe'; p.display = '1.0'
-                p.o = SimpleNamespace(out=t, vercode_offset=0, external_display=False, native_keyboard=False, vulkan_driver=None, debug=True)
+                p.o = SimpleNamespace(out=t, vercode_offset=0, external_display=False, native_keyboard=False, companion_folder=None, vulkan_driver=None, debug=True)
                 p.ap = SimpleNamespace(landscape=False); p.so = t/'host.so'; p.logs = t; p.env = {}; p.result = {}
                 p.icon = p.theme = p.ui_font = lambda: []
                 if gl is not None: p.gl = gl
@@ -159,6 +159,7 @@ class GameMode(unittest.TestCase):
         start = source.index('static const int64_t STEPS[]')
         end = source.index('// The frame\'s replay', start)
         code = source[start:end]
+        code = 'static uint64_t g_game_period;\n' + code
         code += '\nstatic int64_t g_frame_cost; static unsigned g_held_back;\nstatic int shown_late(void) { return -1; }\n'
         code += function(source, 'adapt_frame')
         code = csrc.PACING_INCLUDE + code
@@ -238,6 +239,7 @@ int main(void) {
         # The linked presentation backend supplies this weak hook from the profile.
         code = code.replace('__attribute__((weak)) int dm_fps_ceiling(void) { return 0; }',
                             'int dm_fps_ceiling(void) { return PROFILE_CEILING; }')
+        code = 'static uint64_t g_game_period;\n' + code
         code += '\nstatic int64_t g_frame_cost; static unsigned g_held_back;\nstatic int shown_late(void) { return -1; }\n'
         code += function(source, 'adapt_frame')
         code = csrc.PACING_INCLUDE + code

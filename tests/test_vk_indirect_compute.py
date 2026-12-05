@@ -45,12 +45,14 @@ def production():
     ubd = core[core.index('typedef struct { uint64_t lo, hi; VkBuffer sb;'):core.index('// the draw bisection')]
     infl = core[core.index('typedef struct { uint64_t lo, hi, fence; const uint8_t *data; uint8_t *own; }'):core.index('int vk_ubd_overlaps')]
     functions = ''.join(function(core, sig) for sig in [
-        'static vkpool_t *pool_find(', 'vkpool_t *vk_pool_of(', 'uint32_t vk_pool_gen(', 'int vk_buf_at(',
-        'static vksub_t *cur(', 'void *vk_scratch(', 'void vk_img_barrier_all('])
+        'static vkpool_t *pool_find(', 'vkpool_t *vk_pool_of(', 'uint32_t vk_pool_gen(', 'int vk_buf_pool_at(', 'int vk_buf_at(',
+        'static vksub_t *cur(', 'void *vk_scratch('])
     # Single-line production functions need their line, not the next function.
     for sig in ['vkpool_t *vk_pool_of(', 'uint32_t vk_pool_gen(', 'static vksub_t *cur(']:
         functions = functions.replace(function(core, sig), next(x for x in core.splitlines() if x.startswith(sig)) + '\n')
-    driver = function(replay, 'static uint64_t c2_handle(') + drvs + cache + memo + indirect
+    barriers = core[core.index('static _Thread_local VkCommandBuffer tl_bar_cb;'):core.index('void vk_gpu_wrote(uint64_t a, uint64_t n);', core.index('static _Thread_local VkCommandBuffer tl_bar_cb;'))]
+    functions += barriers
+    driver = function(replay, 'static inline uint64_t fnv(') + function(replay, 'static uint64_t c2_handle(') + drvs + cache + memo + indirect
     lifecycle = function(core, 'static void slot_recycle(')
     end_pass = next(x for x in replay.splitlines() if x.startswith('void vk_end_pass_land(')) + '\n'
     wrapper = ('stage_set(st, s, offsets, NULL)' if 'uint32_t *dofs, VkDescriptorBufferInfo *' in replay
@@ -85,8 +87,18 @@ class IndirectCompute(unittest.TestCase):
 
     def run_case(self, case):
         for dynamic in (0, 1):
-            with self.subTest(dynamic=dynamic):
-                subprocess.run([str(self.exe), case, str(dynamic)], check=True, timeout=15)
+            for narrow in (0, 1):
+                with self.subTest(dynamic=dynamic, narrow=narrow):
+                    subprocess.run([str(self.exe), case, str(dynamic), str(narrow)], check=True, timeout=15)
+
+    def test_memo_diagnostic_detects_replacement_and_recent_return(self):
+        self.run_case('memo_evictions')
+
+    def test_memo_diagnostic_classifies_hits_and_misses(self):
+        self.run_case('memo_stats')
+
+    def test_indirect_barrier_scopes_cover_transfer_read(self):
+        self.run_case('barriers')
 
     def test_gpu_counts_and_cache_isolation(self):
         self.run_case('counts')

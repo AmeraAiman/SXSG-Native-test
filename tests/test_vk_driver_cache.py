@@ -4,6 +4,7 @@ The harness runs production segment construction, cache lookup and scratch alloc
 Vulkan allocation calls are mocked; no natural hash collision or GPU is involved.
 """
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import tempfile
@@ -28,7 +29,8 @@ def harness():
     cache = next(line for line in source.splitlines() if 'g_drvc[DRVC];' in line)
     scratch_type = next(line for line in core.splitlines() if line.endswith('} scratch_blk;'))
     scratch_size = next(line for line in core.splitlines() if line.startswith('#define SCRATCH_BLOCK '))
-    hash_fn = function(source, 'static inline uint64_t fnv(').replace('fnv(', 'production_fnv(', 1)
+    descriptors = (DM / 'android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
+    hash_fn = function(source, 'static inline uint64_t fnv(') + function(descriptors, 'static uint64_t driver_hash(').replace('driver_hash(', 'production_driver_hash(', 1)
     return r'''
 #include <vulkan/vulkan_core.h>
 #include <assert.h>
@@ -41,7 +43,12 @@ typedef struct { int stage, index; uint64_t addr, size; } p_bind_buf;
 static struct { p_bind_buf ssbo[6][16], ubo[6][16]; uint64_t tex[6][256], img[6][8], samp[6][128]; } S;
 static uint32_t g_dispatch[3], g_draw_binst;
 static uint64_t g_set_epoch = 1;
-static int g_x_nodrvc;
+static int g_x_nodrvc, g_persist_desc, g_pset_safe = 1;
+static uint64_t g_pset_gen, g_ssbo_gen[6]; static uint16_t g_ssbo_nonzero[6];
+static struct { uint64_t epoch, pset_gen, ssbo_gen; uint32_t binst; VkBuffer b; VkDeviceSize o; int is_const; } g_drv0_fast[3];
+static uint64_t vk_sys_ram_mb(void) { return 8192; }
+static VkBuffer vk_drv0_const_buffer(void) { abort(); }
+static int vk_pdrv_get(const void *p, size_t n, uint64_t h, VkBuffer *b, VkDeviceSize *o) { (void)p; (void)n; (void)h; (void)b; (void)o; return 0; }
 enum { DRVC = 1024 };
 ''' + cache + '\n' + scratch_type + '\n' + scratch_size + r'''
 /* Only the slot fields vk_scratch uses; mapped bytes are owned by mocked Vulkan. */
@@ -106,8 +113,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkMapMemory(VkDevice device, VkDeviceMemory memor
 /* An ordinary unit-test stub deliberately makes unequal inputs hash alike. */
 static int force_hash = 1;
 static uint64_t forced_hash = 7;
-static uint64_t fnv(uint64_t h, const void *p, size_t n) {
-    return force_hash ? forced_hash : production_fnv(h, p, n);
+static uint64_t driver_hash(const void *p, size_t n) {
+    return force_hash ? forced_hash : production_driver_hash(p, n);
 }
 ''' + function(source, 'static uint64_t c2_handle(') + function(source, 'static void drv_segment(') + r'''
 #define memcmp compare_bytes
@@ -124,7 +131,7 @@ static VkDeviceSize used(void) {
     VkDeviceSize total = 0; for (int i = 0; i < slot.nblk; i++) total += slot.blk[i].used; return total;
 }
 typedef struct { VkBuffer b; VkDeviceSize o; } ref;
-static ref get(int st, int bank, int dyn) { ref r; drv_shared(st, bank, &r.b, &r.o, dyn); return r; }
+static ref get(int st, int bank, int dyn) { ref r; if (st < 3) { g_ssbo_nonzero[st] = 1; g_drv0_fast[st].epoch = 0; } drv_shared(st, bank, &r.b, &r.o, dyn, NULL); return r; }
 static int same(ref a, ref b) { return a.b == b.b && a.o == b.o; }
 static uint8_t *bytes(ref r) { return (uint8_t *)((struct allocation *)(uintptr_t)r.b)->memory + r.o; }
 static void word32(uint8_t *d, unsigned o, uint32_t v) { memcpy(d + o, &v, 4); }
@@ -240,6 +247,27 @@ static void ordinary(void) {
     uint32_t value; memcpy(&value, bytes(next) + 0x644, sizeof value);
     assert(!same(first, next) && value == 78 && used() == n + 0x1000);
 }
+static void handle_table_matches_reference(void) {
+    uint8_t actual[0x96a], expected[0x96a]; uint64_t x=0x9e3779b97f4a7c15ull;
+    for (int pass=0; pass<30; pass++) for (int st=0; st<6; st++) {
+        for (int i=0;i<256;i++) { x^=x<<13; x^=x>>7; x^=x<<17; S.tex[st][i]=x; }
+        for (int i=0;i<8;i++) { x^=x<<13; x^=x>>7; x^=x<<17; S.img[st][i]=x; }
+        for (int i=0;i<128;i++) { x^=x<<13; x^=x>>7; x^=x<<17; S.samp[st][i]=x; }
+        memset(actual,0xa5,sizeof actual); memset(expected,0xa5,sizeof expected);
+        memset(expected+1,0,0x968);
+        for (int off=0x20;off<0x968;off+=8) { uint64_t v=c2_handle(st,off); memcpy(expected+1+off,&v,8); }
+        drv_segment(st,2,actual+1,0);
+        assert(!memcmp(actual,expected,sizeof actual));
+    }
+}
+static void unaligned_hash(void) {
+    uint8_t a[2410], b[2410];
+    for (size_t i = 0; i < sizeof a; i++) a[i] = b[i] = (uint8_t)(i * 13);
+    for (size_t n = 0; n <= 2408; n++) {
+        uint64_t h = production_driver_hash(a + 1, n);
+        assert(h == production_driver_hash(b + 1, n));
+    }
+}
 int main(int argc, char **argv) {
     (void)compare_bytes; assert(argc == 2); V.props.limits.minUniformBufferOffsetAlignment = 256;
     switch (atoi(argv[1])) {
@@ -253,6 +281,8 @@ int main(int argc, char **argv) {
     case 7: growth(); break;
     case 8: ordinary(); break;
     case 9: live_range(); break;
+    case 10: unaligned_hash(); break;
+    case 11: handle_table_matches_reference(); break;
     default: abort();
     }
     clean(); return 0;
@@ -270,12 +300,18 @@ class DriverCache(unittest.TestCase):
         cls.exe = Path(cls.temp.name) / 'driver'
         cfile.write_text(harness(), encoding='utf-8')
         subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers',
-                        '-I' + str(DM / 'third_party/vulkan-headers/include'),
+                        *(['-fsanitize=address,undefined', '-g'] if os.environ.get('NX2A_TEST_SANITIZERS') else []), '-I' + str(DM / 'third_party/vulkan-headers/include'),
                         str(cfile), '-o', str(cls.exe)], check=True)
 
     def check_case(self, case):
         result = subprocess.run([str(self.exe), str(case)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_handle_table_matches_reference(self):
+        self.check_case(11)
+
+    def test_unaligned_and_odd_hash_lengths(self):
+        self.check_case(10)
 
     def test_graphics_collision_fields(self):
         self.check_case(0)

@@ -104,8 +104,16 @@ static void gpu_turbo(void) {
     int want = tm == 2 ? turbo_auto(g_turbo_on) : tm;
     if (want != g_turbo_on) {
         if (turbo_set(want)) {
-            g_turbo_dead = 1;
-            LOG("[RED] [perf] DM_GPU_TURBO=%s: the GPU's power control could not be set (%s); not tried again", tm == 2 ? "auto" : (e ? e : "0"), strerror(errno));
+            if (want) {
+                // No turbo was enabled by us; a device that refuses it is not retried.
+                g_turbo_dead = 1;
+                LOG("[RED] [perf] DM_GPU_TURBO=%s: the GPU's power control could not be set (%s); not tried again", tm == 2 ? "auto" : (e ? e : "0"), strerror(errno));
+            } else {
+                // We still own an enabled turbo setting. Keep retrying restoration
+                // at the normal polling interval and once more on app pause/exit.
+                static int noted;
+                if (!noted++) LOG("[RED] [perf] GPU power control restore failed (%s); will retry", strerror(errno));
+            }
         } else {
             g_turbo_on = want; LOG("[perf] DM_GPU_TURBO=%d: %s", want, want ? "the GPU at its highest clock (power control off)" : "the GPU's own clock control again");
         }
@@ -146,11 +154,22 @@ static void hint_init(int64_t target) {
 // the pace as much. Every 300 frames the threads that used at least 15% of a core since the last look join the session (up to 5 besides the
 // presenting one), the ones that went idle leave it. Without them NEO's main thread ran on mid cores at 1.9 of 3.5 GHz and its bursts made
 // 45 to 80 ms frames. Needs APerformanceHint_setThreads (Android 14)
-static uint64_t task_ticks(int tid) {
+static uint64_t task_ticks(int tid, int *warm) {
+    *warm = 0;
     char p[64], b[512]; snprintf(p, sizeof p, "/proc/self/task/%d/stat", tid);
     FILE *f = fopen(p, "r"); if (!f) return 0;
     size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0;
     char *c = strrchr(b, ')'); if (!c) return 0;
+    // ADPF is a frame-work hint; speculative shader prewarming already runs
+    // at background priority and should not consume a game's hint slot.
+    if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull) {
+        char *name = strchr(b, '(');
+        if (name && name < c) {
+            size_t len = (size_t)(c - name - 1);
+            *warm = (len == sizeof("vk prewarm") - 1 && !memcmp(name + 1, "vk prewarm", len)) ||
+                    (len == sizeof("vk compute warm") - 1 && !memcmp(name + 1, "vk compute warm", len));
+        }
+    }
     unsigned long long ut = 0, st = 0; int field = 2;
     for (char *t = c + 1; *t && field < 15; t++) if (*t == ' ') { field++; if (field == 14) ut = strtoull(t + 1, NULL, 10); else if (field == 15) st = strtoull(t + 1, NULL, 10); }
     return ut + st;
@@ -160,8 +179,8 @@ static void hint_threads_scan(int32_t self) {
     static struct { int tid; uint64_t ticks; } prev[512]; static int np; static int64_t last;
     int64_t now = perf_now(); double secs = last ? (now - last) / 1e9 : 0; last = now;
     DIR *d = opendir("/proc/self/task"); if (!d) return;
-    struct { int tid; uint64_t used; } cur[512]; int nc = 0; struct dirent *e;
-    while ((e = readdir(d)) && nc < 512) { int tid = atoi(e->d_name); if (tid <= 0) continue; cur[nc].tid = tid; cur[nc].used = task_ticks(tid); nc++; }
+    struct { int tid, warm; uint64_t used; } cur[512]; int nc = 0; struct dirent *e;
+    while ((e = readdir(d)) && nc < 512) { int tid = atoi(e->d_name); if (tid <= 0) continue; cur[nc].tid = tid; cur[nc].used = task_ticks(tid, &cur[nc].warm); nc++; }
     closedir(d);
     int32_t pick[8]; int npick = 0; pick[npick++] = self;
     if (secs > 0) {
@@ -172,7 +191,7 @@ static void hint_threads_scan(int32_t self) {
         for (int k = 0; k < max_extra; k++) {   // Sonic uses 15 worker threads (up to all 8 ADPF slots); Shadow stays cool at 4
             int best = -1; uint64_t bu = 0;
             for (int i = 0; i < nc; i++) {
-                if (cur[i].tid == self) continue;
+                if (cur[i].tid == self || cur[i].warm) continue;
                 int taken = 0; for (int j = 0; j < npick; j++) taken |= pick[j] == cur[i].tid; if (taken) continue;
                 uint64_t was = 0; for (int j = 0; j < np; j++) if (prev[j].tid == cur[i].tid) { was = prev[j].ticks; break; }
                 uint64_t u = cur[i].used > was ? cur[i].used - was : 0;

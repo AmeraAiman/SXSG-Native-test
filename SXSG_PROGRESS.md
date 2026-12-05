@@ -142,7 +142,13 @@
   - **GPU turbo при отказе ADPF (`perf_android.c`, `front_android.c`, `android.tsv`, `nsp_extract_jni.c`):** при `ADPF session refused` `DM_GPU_TURBO=0` автоматически заменяется термо-защищённым `auto` (выкл. при SoC>=72 / bat>=39 / AThermal>=2, вкл. при <=64/<=37/0 и пропуске кадров); убран ложный выключатель `g_gpu_mean > 30 ms`; на mid/low SoC дефолт `auto`; `DM_VK_CB_DRAWS=0` вместо `128`.
   - **Быстрый FSR на слабых GPU (`gfx_vk_present.c`, `DM_VK_FSR_EASU=auto`):** Adreno <650, Mali T/G5x/G6x/G71/72/76/77, PowerVR используют билинейный+RCAS (5 tap) вместо 12-tap EASU (было +7–8 мс/кадр).
   - **FP16 для G-Buffer (`gfx_vk_shader.c`):** одноканальный `OpImageFetch` (глубина) остаётся FP32, многоканальные fetch'и не блокируют FP16: у `tiled_deferred_rendering` (25 мс/кадр на Adreno 618) доля FP16-операций 7.6% -> 24.5%.
-- [ ] **Этап 15 (Опционально):**
+- [x] **Этап 15 (`opt32`, `versionCode=36` — Восстановление и кросс-девайсная оптимизация для старых и мощных устройств):**
+  - **Восстановлены ключевые GPU/термо-оптимизации (`gfx_vk_shader.c`, `gfx_vk_exec_xfb.inc`, `perf_android.c`, `front_android.c`, `settings.tsv`):** возвращены `DM_SXS_FAST_AO=1` (ранний выход тяжёлых 261-tap HBAO шейдеров), `DM_SXS_FAST_SSSS=1` (прямой расчёт diffuse+specular в compute без 2× полноэкранного `ssss_blur.ps`), термо-пейсинг `DM_THERMAL_PACE=1` (`78/84/89 °C`), а на mid/low SoC (`< 2600 MHz`) при отказе ADPF сохраняется авто-турбо даже с legacy `DM_GPU_TURBO=0` в `env.txt` (для флагманов выставляется явный `off`).
+  - **Обобщённая оптимизация подгрупп и ускорение CPU-реплея (`gfx_vk_core.c`, `gfx_vk_exec_descriptors.inc`, `gfx_vk_exec_pipelines.inc`, `gfx_vk_exec_draws.inc`, `front_android.c`, `build.py`):**
+    - `vk_sxs_tile_sg_pin()` обобщён на **любые Adreno 6xx/7xx GPU с `subgroupSize == 128`** (включая Redmi Adreno 618), фиксируя `subgroup 64` для 8×8 compute-шейдеров `tiled_deferred_rendering` (`DM_SXS_TILE_SUBGROUP=0` выключает), без влияния на Adreno 830 (`subgroupSize 64`).
+    - Расширен `MEMO_REFS` (`32 -> 48`) в `g_smemo` для кэширования большего числа PBR-фрагментных шейдеров Shadow; оставлены 4-аккумуляторные хэши `set_hash()`/`driver_hash()`, 4× `memcpy` в `drv_segment()`, линейно-пробуемая prehashed таблица `pipe_map_get`/`pipe_map_put`, MRU-поиск `g_smemo_last`, защита `g_pset_safe` при нехватке пула и `-fomit-frame-pointer` в release-сборке.
+    - В `zone_is_soc()` отфильтрована служебная строка Qualcomm `"socd"` (процент батареи не принимается за °C чипа), в `task_ticks()` потоки `vk prewarm`/`vk compute warm` исключены из ADPF, исправлена гонка `g_frame_gpu_mu`, а `try_fast_load()` пропускает клиппируемые Shadow VS без `depth_clamp`.
+- [ ] **Этап 16 (Опционально):**
   - Перенести оффсеты Sonic Generations v0 (`cf18321e388fe490cdf35e548c70716f`) на Sonic v1 (`d91c67509c6aed8d949e33c6b1aee307`), подтягивать при необходимости обновления из `upstream`.
 
 ---
@@ -165,32 +171,32 @@
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 \
   --ndk /data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-  --release --adrenotools --out .work/shadow1080-opt31
+  --release --adrenotools --out .work/shadow1080-opt32
 ```
 
-### Сборка APK `opt31` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
+### Сборка APK `opt32` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/tools/pack_sxsg_apk.py \
-  --libdmhost .work/shadow1080-opt31/libdmhost.so \
-  --adrenotools-dir .work/shadow1080-opt31 \
+  --libdmhost .work/shadow1080-opt32/libdmhost.so \
+  --adrenotools-dir .work/shadow1080-opt32 \
   --sxmp .work/sxsg-opt24/sxsg_mods.bin \
   --shadow-shaders .work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv \
   --sonic-shaders .work/sxsg-sonic-input/01005EA01C0FC001_build/android/shaders.dmsv \
-  --version-code 17 \
-  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt31.apk
+  --version-code 36 \
+  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt32.apk
 ```
 
 ### Проверка целостности и подписи APK
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 /data/data/com.termux/files/home/Android/Sdk/build-tools/36.0.0/apksigner verify \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt31.apk
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt32.apk
 ```
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt31.apk /data/local/tmp/opt31.apk && chmod 644 /data/local/tmp/opt31.apk && pm install -r /data/local/tmp/opt31.apk && rm -f /data/local/tmp/opt31.apk'
+su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt32.apk /data/local/tmp/opt32.apk && chmod 644 /data/local/tmp/opt32.apk && pm install -r /data/local/tmp/opt32.apk && rm -f /data/local/tmp/opt32.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)

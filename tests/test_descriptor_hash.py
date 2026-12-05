@@ -18,8 +18,7 @@ class DescriptorHash(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         source = csrc.unit((ROOT / 'nxnative/dm/android/gfx_vk_exec.c'))
-        fnv = source[source.index('static inline uint64_t fnv('):
-                     source.index('static void drv_shared(')]
+        key_code = source[source.index('static size_t set_key('):source.index('// Driver segments are byte arrays')]
         cache = csrc.between(source, 'enum { SETC =', 'static struct { uint64_t h, epoch; VkBuffer b;')
         start = source.index('    uint64_t tb1 = tick(); g_ns_set_build += tb1 - tb0;')
         start = source.index('\n', start) + 1
@@ -34,9 +33,16 @@ class DescriptorHash(unittest.TestCase):
 #include <stdlib.h>
 #include <string.h>
 static uint64_t g_set_epoch = 1, g_set_hits, g_set_new, g_set_key_bypass, g_ns_set_hash, g_ns_set_new;
-static int g_tracing, g_x_nosetc, updates, force_collision;
+static int g_tracing, g_x_nosetc, updates, force_collision, use_persist;
+static uint64_t g_view_drop_gen = 1, mock_pool_gen = 1, mock_persist_gen = 1;
+static int mock_rotate_allowed = 1, mock_rotations;
 static struct { VkDevice dev; } V;
 static uint64_t tick(void) { return 0; }
+uint32_t vk_pool_gen(void) { return (uint32_t)mock_pool_gen; }
+static uint64_t vk_persist_pool_gen(void) { return mock_persist_gen; }
+static int vk_persist_pool_rotate(void) { mock_rotations++; if (!mock_rotate_allowed) return 0; mock_persist_gen++; return 1; }
+static VkDescriptorSet vk_alloc_persist_set(VkDescriptorSetLayout layout) { (void)layout; return use_persist ? (VkDescriptorSet)(uintptr_t)(g_set_new + 1) : VK_NULL_HANDLE; }
+static void vk_persist_pool_mark_used(void) {}
 static VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout layout) {
     (void)layout; return (VkDescriptorSet)(uintptr_t)(g_set_new + 1);
 }
@@ -44,23 +50,27 @@ VKAPI_ATTR void VKAPI_CALL vkUpdateDescriptorSets(VkDevice device, uint32_t nw,
     const VkWriteDescriptorSet *writes, uint32_t nc, const VkCopyDescriptorSet *copies) {
     (void)device; (void)nw; (void)writes; (void)nc; (void)copies; updates++;
 }
-''' + cache + fnv.replace('static inline uint64_t fnv(', 'static inline uint64_t fnv_real(', 1) + r'''
+''' + cache + key_code.replace('static uint64_t set_hash(', 'static uint64_t set_hash_real(', 1) + r'''
 // Inject collisions deterministically; never search for a naturally colliding key.
-static uint64_t fnv(uint64_t h, const void *p, size_t n) {
-    return force_collision ? 0x1234 : fnv_real(h, p, n);
+static uint64_t set_hash(const uint64_t *p, size_t n) {
+    return force_collision ? 0x1234 : set_hash_real(p, n);
 }
 
 static VkDescriptorSet cached(VkDescriptorSetLayout layout, VkWriteDescriptorSet *w, uint32_t nw) {
     struct { VkDescriptorSetLayout dsl; } shader = {layout}, *s = &shader;
     VkDescriptorSet set;
+    persist_sync();
+    int persist_ok = use_persist && g_pset_safe, used_pdrv = 0;
     uint64_t tb1 = 0;
 ''' + block + r'''
     return set;
 }
 static void reset(void) {
-    memset(g_setc, 0, sizeof g_setc);
-    g_set_epoch++; g_set_hits = g_set_new = g_set_key_bypass = updates = 0;
-    g_tracing = g_x_nosetc = 0;
+    memset(g_setc, 0, sizeof g_setc); memset(g_psetc, 0, sizeof g_psetc);
+    g_set_epoch++; g_pset_gen = g_pset_vdrop = g_pset_pgen = g_pset_key_used = 0;
+    g_view_drop_gen = mock_pool_gen = mock_persist_gen = 1; g_pset_safe = mock_rotate_allowed = 1; mock_rotations = 0;
+    g_set_hits = g_set_new = g_set_key_bypass = updates = 0;
+    g_tracing = g_x_nosetc = use_persist = 0;
 }
 static void image_padding(VkDescriptorImageInfo *info, unsigned char byte) {
     unsigned char used[sizeof *info] = {0};
@@ -244,6 +254,31 @@ static void texel_array_views(void) {
     VkDescriptorSet first = cached(VK_NULL_HANDLE, &w, 1);
     assert(cached(VK_NULL_HANDLE, &w, 1) == first && g_set_hits == 1 && updates == 1);
 }
+static void persistent_collision(void) {
+    reset(); use_persist = 1; force_collision = 1;
+    VkDescriptorImageInfo images[2]; VkWriteDescriptorSet w = image_write(images, 2);
+    VkDescriptorSet a = cached(VK_NULL_HANDLE, &w, 1);
+    images[1].imageView = (VkImageView)(uintptr_t)999;
+    VkDescriptorSet b = cached(VK_NULL_HANDLE, &w, 1); assert(a != b);
+    g_set_epoch++;
+    assert(cached(VK_NULL_HANDLE, &w, 1) == b);
+    images[1].imageView = (VkImageView)(uintptr_t)101;
+    assert(cached(VK_NULL_HANDLE, &w, 1) == a);
+    assert(g_set_new == 2 && g_set_hits == 2 && updates == 2);
+}
+static void rotation_failure_uses_transient_set(void) {
+    reset(); use_persist = 1;
+    VkDescriptorImageInfo images[2]; VkWriteDescriptorSet w = image_write(images, 2);
+    VkDescriptorSet old = cached(VK_NULL_HANDLE, &w, 1); assert(g_set_new == 1);
+    g_view_drop_gen++; mock_rotate_allowed = 0;
+    VkDescriptorSet temporary = cached(VK_NULL_HANDLE, &w, 1);
+    assert(!g_pset_safe && mock_rotations == 1 && temporary != old && g_set_new == 2);
+    assert(cached(VK_NULL_HANDLE, &w, 1) == temporary && mock_rotations == 2);
+    mock_rotate_allowed = 1;
+    VkDescriptorSet fresh = cached(VK_NULL_HANDLE, &w, 1);
+    assert(g_pset_safe && mock_rotations == 3 && fresh != old && fresh != temporary && g_set_new == 3);
+    assert(cached(VK_NULL_HANDLE, &w, 1) == fresh && g_set_new == 3);
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     switch (atoi(argv[1])) {
@@ -258,6 +293,8 @@ int main(int argc, char **argv) {
     case 8: dynamic_offsets(); break;
     case 9: large_mixed_key(); break;
     case 10: texel_array_views(); break;
+    case 11: persistent_collision(); break;
+    case 12: rotation_failure_uses_transient_set(); break;
     default: abort();
     }
 }
@@ -308,6 +345,12 @@ int main(int argc, char **argv) {
 
     def test_texel_buffer_array_hashes_every_view(self):
         self.run_case(10)
+
+    def test_persistent_cache_reuses_exact_keys_even_on_collision(self):
+        self.run_case(11)
+
+    def test_rotation_failure_uses_transient_sets_until_recovered(self):
+        self.run_case(12)
 
 
 

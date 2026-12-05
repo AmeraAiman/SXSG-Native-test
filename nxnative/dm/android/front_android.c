@@ -869,6 +869,12 @@ static int zone_is_soc(const char *t) {
     char lt[48]; size_t i = 0;
     for (; t[i] && i + 1 < sizeof lt; i++) { char c = t[i]; lt[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 'a' - 'A') : c; }
     lt[i] = 0;
+    lt[strcspn(lt, "\r\n")] = 0;
+    // Qualcomm/Oplus exposes "socd" as thermal HAL type 8 (battery
+    // discharge/state-of-charge metric), not a chip-temperature sensor.
+    // Its name matches "soc" but its percentage must never be shown or
+    // consumed by CPU/GPU thermal policies as degrees Celsius.
+    if (!strcmp(lt, "socd")) return 0;
     if (strstr(lt, "trip")) return 0;
     if (!strncmp(lt, "cpu", 3) || !strncmp(lt, "gpu", 3)) return 1;
     if (strstr(lt, "bat") || strstr(lt, "chg") || strstr(lt, "usb") || strstr(lt, "wifi") ||
@@ -1861,7 +1867,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_VK_BC_DRAW", "2", 0);
         setenv("DM_ADAPTIVE_FPS", "0", 0);
         setenv("DM_NVN_CPU_TEX2D_FIRST_USE", "1", 0);
-        setenv("DM_GPU_TURBO", low_clock ? "auto" : "0", 0);
+        setenv("DM_GPU_TURBO", low_clock ? "auto" : "off", 0);
         setenv("DM_PIN_REPLAY", "perf", 0);
         setenv("DM_NVN_ASYNC", "1", 0);
         setenv("DM_SXS_FAST_SSSS", "1", 0);

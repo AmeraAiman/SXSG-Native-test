@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <stdatomic.h>
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -23,6 +24,8 @@ static jobject object(JNIEnv *e, jobject o, jmethodID m, ...) { (void)e; assert(
 static jint integer(JNIEnv *e, jobject o, jmethodID m, ...) { (void)e; assert(o&&m); return bad() ? 0 : mode; }
 static void dm_perf_game_mode(int m) { received=m; }
 static void go_foreground(void) { assert(received>=0); resumed++; }
+static _Atomic int g_want_display_hz;
+static void front_apply_display_mode_ui(ANativeActivity *a, int hz) { (void)a; (void)hz; }
 static void act_finish(ANativeActivity *a) { (void)a; assert(g_quit); }
 /* PRODUCTION */
 int main(void) {

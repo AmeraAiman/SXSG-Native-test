@@ -90,7 +90,7 @@ static void prof_tick(void) {
 void mtl_exec(const uint8_t *p) {   // timed at the top level only (OP_CALL nests)
     static int depth; uint64_t t0 = depth ? 0 : tnow(); depth++; if (depth == 1) prof_tick();
     exec_ops(p);
-    if (!--depth) g_vkst.ns_exec += tnow() - t0;
+    if (!--depth) __atomic_add_fetch(&g_vkst.ns_exec, tnow() - t0, __ATOMIC_RELAXED);
 }
 static void exec_ops(const uint8_t *p) {
     for (;;) {

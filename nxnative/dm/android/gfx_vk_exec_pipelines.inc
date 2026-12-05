@@ -50,6 +50,35 @@ typedef struct {
     uint64_t um[3], im[3];   // each stage's sampled bindings given integer views (vk_shader_module)
 } pkey;
 static nvn_hmap g_pipes = {.klen = sizeof(pkey)}; static pthread_mutex_t g_pipe_mu = PTHREAD_MUTEX_INITIALIZER;   // the replay thread and the prewarm threads
+// Only this append-only table uses the precomputed pipeline hash. All callers
+// hold g_pipe_mu. Keys remain byte-compared, including on hash collisions.
+static uint64_t driver_hash(const void *data, size_t n);
+static void *pipe_map_get(const pkey *k, uint64_t h) {
+    if (!g_pipes.n) return NULL;
+    for (uint32_t i = (uint32_t)h & (g_pipes.cap - 1);; i = (i + 1) & (g_pipes.cap - 1)) {
+        if (!g_pipes.vals[i]) return NULL;
+        if (!memcmp(g_pipes.keys + (size_t)i * sizeof *k, k, sizeof *k)) return g_pipes.vals[i];
+    }
+}
+static void pipe_map_put(const pkey *k, uint64_t h, void *v) {
+    if ((g_pipes.n + 1) * 4 > g_pipes.cap * 3) {
+        nvn_hmap old = g_pipes;
+        g_pipes.cap = old.cap ? old.cap * 2 : 64; g_pipes.n = 0;
+        g_pipes.keys = malloc((size_t)g_pipes.cap * sizeof *k);
+        g_pipes.vals = calloc(g_pipes.cap, sizeof *g_pipes.vals);
+        if (!g_pipes.keys || !g_pipes.vals) abort();
+        for (uint32_t i = 0; i < old.cap; i++) if (old.vals[i]) {
+            pkey key; memcpy(&key, old.keys + (size_t)i * sizeof key, sizeof key);
+            pipe_map_put(&key, driver_hash(&key, sizeof key), old.vals[i]);
+        }
+        free(old.keys); free(old.vals);
+    }
+    for (uint32_t i = (uint32_t)h & (g_pipes.cap - 1);; i = (i + 1) & (g_pipes.cap - 1)) {
+        uint8_t *key = g_pipes.keys + (size_t)i * sizeof *k;
+        if (!g_pipes.vals[i]) { memcpy(key, k, sizeof *k); g_pipes.vals[i] = v; g_pipes.n++; return; }
+        if (!memcmp(key, k, sizeof *k)) { g_pipes.vals[i] = v; return; }
+    }
+}
 static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshader_t *const stg[3]);
 static void pipe_record(const pkey *k);
 // 64-entry direct-mapped replay-thread L1 pipeline cache (pipelines are never destroyed): avoids g_pipe_mu lock and 992-byte hash lookup across alternating passes
@@ -74,6 +103,11 @@ static void *async_pipe_thread(void *arg) {
     for (;;) {
         pthread_mutex_lock(&g_apq_mu); while (g_apq_h == g_apq_t) pthread_cond_wait(&g_apq_cv, &g_apq_mu);
         pkey k = g_apq[g_apq_t % APQ]; g_apq_t++; pthread_mutex_unlock(&g_apq_mu);
+        uint64_t kh = driver_hash(&k, sizeof k);
+        // Prewarm may already have published this queued key. Avoid compiling it
+        // again; an absent or pending entry still needs the normal build path.
+        pthread_mutex_lock(&g_pipe_mu); VkPipeline ready = pipe_map_get(&k, kh); pthread_mutex_unlock(&g_pipe_mu);
+        if (ready && ready != PIPE_PENDING && ready != (VkPipeline)1) continue;
         vkshader_t *stg[3] = {0}; VkPipeline p = (VkPipeline)1;
         for (int s = 0; s < 3; s++) if (k.key[s] && !(s == 1 && k.raster_discard)) stg[s] = vk_shader(k.key[s], s);
         if (stg[0]) { VkDescriptorSetLayout dsl[5] = {0}; int nsets = 0;
@@ -81,9 +115,9 @@ static void *async_pipe_thread(void *arg) {
             uint64_t t0 = tick(); p = build_pipeline(&k, vk_pipeline_layout(dsl, nsets), stg);
             { static int n; if (n++ < 6) VKLOG("pipeline built in the background in %.1f ms (shaders %016llx %016llx)", (tick() - t0) / 1e6, (unsigned long long)k.key[0], (unsigned long long)k.key[1]); } }
         pthread_mutex_lock(&g_pipe_mu);
-        VkPipeline had = nvn_hm_get(&g_pipes, &k);
+        VkPipeline had = pipe_map_get(&k, kh);
         if (had && had != PIPE_PENDING) { if (p != (void *)1) vkDestroyPipeline(V.dev, p, NULL); }   // a prewarm thread made it meanwhile (as graphics_pipeline does: the one in the table may be bound already, the new one goes)
-        else { nvn_hm_put(&g_pipes, &k, p); if (p != (void *)1) pipe_record(&k); }
+        else { pipe_map_put(&k, kh, p); if (p != (void *)1) pipe_record(&k); }
         pthread_mutex_unlock(&g_pipe_mu);
     }
     return NULL;
@@ -99,16 +133,18 @@ static int async_pipe(const pkey *k) {   // 1: queued (the draw is left out); un
     if (!g_apq_on) { g_apq_on = 1; for (int i = 0; i < 2; i++) { pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED); pthread_create(&t, &a, async_pipe_thread, NULL); pthread_attr_destroy(&a); } }
     int ok = g_apq_h - g_apq_t < APQ; if (ok) { g_apq[g_apq_h % APQ] = *k; g_apq_h++; pthread_cond_signal(&g_apq_cv); }
     pthread_mutex_unlock(&g_apq_mu);
-    if (ok) { pthread_mutex_lock(&g_pipe_mu); if (!nvn_hm_get(&g_pipes, k)) nvn_hm_put(&g_pipes, k, PIPE_PENDING); pthread_mutex_unlock(&g_pipe_mu); }
+    if (ok) { uint64_t kh = driver_hash(k, sizeof *k); pthread_mutex_lock(&g_pipe_mu); if (!pipe_map_get(k, kh)) pipe_map_put(k, kh, PIPE_PENDING); pthread_mutex_unlock(&g_pipe_mu); }
     return ok;
 }
+// The L1 key is always compared in full; this hash only selects a bucket.
+// Defined with the other byte-array hashes in gfx_vk_exec_descriptors.inc.
 static VkPipeline graphics_pipeline(const pkey *k, VkPipelineLayout layout) {
-    uint64_t h = fnv(0xcbf29ce484222325ull, k, sizeof *k);
+    uint64_t h = driver_hash(k, sizeof *k);
     unsigned l1 = (unsigned)(h & (PIPE_L1 - 1));
     if (g_pipe_l1[l1].p && g_pipe_l1[l1].h == h && !memcmp(&g_pipe_l1[l1].k, k, sizeof *k)) {
         return g_pipe_l1[l1].p == (void *)1 ? VK_NULL_HANDLE : g_pipe_l1[l1].p;
     }
-    pthread_mutex_lock(&g_pipe_mu); VkPipeline p = nvn_hm_get(&g_pipes, k); pthread_mutex_unlock(&g_pipe_mu);
+    pthread_mutex_lock(&g_pipe_mu); VkPipeline p = pipe_map_get(k, h); pthread_mutex_unlock(&g_pipe_mu);
     if (p == PIPE_PENDING) return VK_NULL_HANDLE;
     if (p) {
         g_pipe_l1[l1].h = h; g_pipe_l1[l1].k = *k; g_pipe_l1[l1].p = p;
@@ -116,11 +152,11 @@ static VkPipeline graphics_pipeline(const pkey *k, VkPipelineLayout layout) {
     }
     if (async_pipe(k)) return VK_NULL_HANDLE;
     vkshader_t *stg[3] = {S.sh[0], S.sh[1], S.sh[2]};
-    uint64_t tb = g_prof_on ? tick() : 0; p = build_pipeline(k, layout, stg); if (g_prof_on) g_prof_ns[0] += tick() - tb; g_vkst.pipes_built++;
+    uint64_t tb = g_prof_on ? tick() : 0; p = build_pipeline(k, layout, stg); if (g_prof_on) g_prof_ns[0] += tick() - tb;
     pthread_mutex_lock(&g_pipe_mu);
-    VkPipeline had = nvn_hm_get(&g_pipes, k);
+    VkPipeline had = pipe_map_get(k, h);
     if (had) { if (p != (void *)1) vkDestroyPipeline(V.dev, p, NULL); p = had; }   // a prewarm thread made it meanwhile
-    else { nvn_hm_put(&g_pipes, k, p); if (p != (void *)1) pipe_record(k); }
+    else { pipe_map_put(k, h, p); if (p != (void *)1) pipe_record(k); }
     pthread_mutex_unlock(&g_pipe_mu);
     if (p != PIPE_PENDING) { g_pipe_l1[l1].h = h; g_pipe_l1[l1].k = *k; g_pipe_l1[l1].p = p; }
     return p == (void *)1 ? VK_NULL_HANDLE : p;
@@ -159,26 +195,43 @@ static void *prewarm_thread(void *arg) {
     setpriority(PRIO_PROCESS, 0, 15);   // keep prewarm at background priority so it does not compete with gameplay or soak SoC clocks
     for (;;) {
         size_t i = __atomic_fetch_add(&g_pw_next, 1, __ATOMIC_RELAXED); if (i >= g_pw_n) break;
-        const pkey *k = &g_pw[i];
-        pthread_mutex_lock(&g_pipe_mu); int have = nvn_hm_get(&g_pipes, k) != NULL; pthread_mutex_unlock(&g_pipe_mu);
-        if (have) continue;
+        const pkey *k = &g_pw[i]; uint64_t kh = driver_hash(k, sizeof *k);
+        pthread_mutex_lock(&g_pipe_mu); int have = pipe_map_get(k, kh) != NULL; pthread_mutex_unlock(&g_pipe_mu);
+        if (have) goto finished;
         vkshader_t *stg[3] = {0}; int ok = 1;
         for (int s = 0; s < 3; s++) if (k->key[s] && !(s == 1 && k->raster_discard)) { stg[s] = vk_shader_quiet(k->key[s], s); if (!stg[s]) ok = 0; }
-        if (!ok || !stg[0]) continue;
+        if (!ok || !stg[0]) goto finished;
+        // Shader loading can take long enough for a foreground or queued build
+        // to finish. Do not start a second driver compile for a completed key.
+        // Keep building for PIPE_PENDING: our result can satisfy that draw.
+        pthread_mutex_lock(&g_pipe_mu); VkPipeline ready = pipe_map_get(k, kh); pthread_mutex_unlock(&g_pipe_mu);
+        if (ready && ready != PIPE_PENDING) goto finished;
         VkDescriptorSetLayout dsl[5] = {0}; int nsets = 0;
         for (int s = 0; s < 3; s++) if (stg[s]) { dsl[stg[s]->set] = stg[s]->dsl; if (stg[s]->set + 1 > nsets) nsets = stg[s]->set + 1; }
         VkPipeline p = build_pipeline(k, vk_pipeline_layout(dsl, nsets), stg);
         pthread_mutex_lock(&g_pipe_mu);
-        if (!nvn_hm_get(&g_pipes, k)) nvn_hm_put(&g_pipes, k, p); else if (p != (void *)1) vkDestroyPipeline(V.dev, p, NULL);
+        VkPipeline had = pipe_map_get(k, kh);
+        // A foreground draw may have queued this key while prewarm was building.
+        // Publish the completed pipeline instead of discarding it behind the
+        // pending marker; the queued worker will discard its duplicate safely.
+        // A prewarm failure is not authoritative: leave an absent or pending
+        // entry alone so the actual draw/queued worker can attempt its own build.
+        if (p != (VkPipeline)1 && (!had || had == PIPE_PENDING)) pipe_map_put(k, kh, p);
+        else if (p != (VkPipeline)1) vkDestroyPipeline(V.dev, p, NULL);
         pthread_mutex_unlock(&g_pipe_mu);
-        size_t d = __atomic_add_fetch(&g_pw_done, 1, __ATOMIC_RELAXED);
-        if (d == g_pw_n || d % 500 == 0) VKLOG("prewarm: %zu of %zu pipelines", d, g_pw_n);
-        if ((d & 7u) == 0 && (dm_android_temps || dm_android_thermal_status)) {
+        static size_t compiled;
+        size_t c = __atomic_add_fetch(&compiled, 1, __ATOMIC_RELAXED);
+        if ((c & 7u) == 0 && (dm_android_temps || dm_android_thermal_status)) {
             int soc = -1000, bat = -1000, ts = dm_android_thermal_status ? dm_android_thermal_status() : -1;
             if (dm_android_temps) dm_android_temps(&soc, &bat);
             if (soc >= 78 || bat >= 41 || ts >= 3) { struct timespec sl = {0, 40000000}; nanosleep(&sl, NULL); }
             else if (soc >= 70 || bat >= 39 || ts >= 2) { struct timespec sl = {0, 12000000}; nanosleep(&sl, NULL); }
         }
+finished:;
+        // Count every consumed record, including ones already built by the
+        // foreground or unavailable in the shader bundle.
+        size_t d = __atomic_add_fetch(&g_pw_done, 1, __ATOMIC_RELAXED);
+        if (d == g_pw_n || d % 500 == 0) VKLOG("prewarm: %zu of %zu pipelines processed", d, g_pw_n);
     }
     return NULL;
 }

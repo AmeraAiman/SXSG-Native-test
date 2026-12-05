@@ -162,6 +162,12 @@ static void try_fast_load(int prim, int indexed, int var) {
     if (indexed || g_draw_first != 0 || !((prim == 4 && (g_draw_count == 3 || g_draw_count == 6)) || (prim == 5 && g_draw_count == 4))) return;
     if (S.rast_discard || var == 8 || S.sh[2] || !S.sh[0] || !S.sh[1]) return;
     if (!S.sh[0]->vs_fsq || S.sh[1]->fs_discard || S.sh[1]->depth_repl) return;
+    // These Shadow shaders can be clipped even though the procedural-XY
+    // heuristic calls them fullscreen: 5028... outputs z=10, w=1; 05d7...
+    // takes z from a uniform (which need not be finite or inside the clip range).
+    if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull &&
+        (S.sh[0]->key == 0x05d76c521def48f8ull ||
+         (S.sh[0]->key == 0x5028faaa79f0220full && !S.depth_clamp))) return;
     if (S.poly.mode != 2 || S.poly.cull || S.ms.a2c || S.samples != 1 || P_ri.layerCount != 1 || S.ncol <= 0) return;
     if ((S.daspect & VK_IMAGE_ASPECT_DEPTH_BIT) && S.ds.dt) return;
     if ((S.daspect & VK_IMAGE_ASPECT_STENCIL_BIT) && S.ds.st) return;

@@ -615,7 +615,10 @@ class TestOpt28SxsgDefaults(unittest.TestCase):
         self.assertIn('setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);', src)
         self.assertIn('setenv("DM_VK_SETSPLIT", "1", 0);', src)
         self.assertIn('setenv("DM_VK_CB_DRAWS", "0", 0);', src)
-        self.assertIn('setenv("DM_GPU_TURBO", low_clock ? "auto" : "0", 0);', src)
+        self.assertIn('setenv("DM_GPU_TURBO", low_clock ? "auto" : "off", 0);', src)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', src)
+        self.assertIn('setenv("DM_SXS_FAST_AO", "1", 0);', src)
+        self.assertIn('if (!strcmp(lt, "socd")) return 0;', src)
         self.assertIn('setenv("DM_SVC_SPIN", "0", 0);', src)
         self.assertIn('setenv("DM_SVC_SPIN_US", "0", 0);', src)
         self.assertIn('setenv("DM_QOS_MAP", "1", 0);', src)
@@ -625,6 +628,11 @@ class TestOpt28SxsgDefaults(unittest.TestCase):
         self.assertNotIn('DM_GPU_TURBO=0', tsv_src)
         jni_src = (ROOT / 'nxnative/dm/android/nsp_extract_jni.c').read_text(encoding='utf-8')
         self.assertNotIn('DM_GPU_TURBO=0', jni_src)
+        desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
+        self.assertIn('enum { MEMO_CB = 16, MEMO_REFS = 48, MEMO_BUCKETS = 64, MEMO_WAYS = 4 };', desc_src)
+        core_src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
+        self.assertIn('vk_sxs_tile_sg_pin', core_src)
+        self.assertNotIn('0x06010800u', core_src)
 
 
 class TestOpt31RedmiAndMidrangeGpu(unittest.TestCase):
