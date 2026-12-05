@@ -579,9 +579,9 @@ class TestOpt28SxsgDefaults(unittest.TestCase):
         self.assertIn('setenv("DM_VK_SETSPLIT", "1", 0);', src)
         self.assertIn('setenv("DM_VK_CB_DRAWS", "0", 0);', src)
         self.assertIn('setenv("DM_GPU_TURBO", low_clock ? "auto" : "off", 0);', src)
-        self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', src)
+        self.assertIn('setenv("DM_VK_FP16", "1", 0);', src)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', src)
-        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', src)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_AO", "1", 0);', src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', src)
         self.assertIn('if (!strcmp(lt, "socd")) return 0;', src)
@@ -1007,7 +1007,7 @@ int main(void) {
         loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
         desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
 
-        self.assertIn('PCACHE_ABI=4', pcache_src)
+        self.assertIn('PCACHE_ABI=5', pcache_src)
         self.assertIn('void dm_perf_guest_thread(void)', perf_src)
         self.assertIn('dm_perf_guest_thread()', hle_src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', front_src)
@@ -1088,20 +1088,23 @@ int main(void) {
 
     // 1. Shadow 3-tier presets (Low=0, Medium=1, High=2); Bloom (0x16fa398, 0x16fc234) must stay untouched.
     struct { uint32_t off, low, med, high; } sh_cases[] = {
+        {0x17182acu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
+        {0x16cde34u, 0x2a1f03e9u, 0x394892a9u, 0x394892a9u},
+        {0x170a37cu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
         {0x16f7ff8u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
         {0x16fe014u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
-        {0x1738960u, 0x52800049u, 0x52800069u, 0x52800089u},
-        {0x1738964u, 0x7100091fu, 0x71000d1fu, 0x7100111fu},
-        {0x128f044u, 0xf2c04008u, 0xf2c06008u, 0xf2c08008u},
-        {0x128f04cu, 0x52804008u, 0x52806008u, 0x52808008u},
-        {0x0520740u, 0x52804016u, 0x52806016u, 0x52808016u},
-        {0x0520748u, 0xf2c04015u, 0xf2c06015u, 0xf2c08015u},
+        {0x1738960u, 0x52800029u, 0x52800049u, 0x52800089u},
+        {0x1738964u, 0x7100051fu, 0x7100091fu, 0x7100111fu},
+        {0x128f044u, 0xf2c04008u, 0xf2c04008u, 0xf2c08008u},
+        {0x128f04cu, 0x52804008u, 0x52804008u, 0x52808008u},
+        {0x0520740u, 0x52804016u, 0x52804016u, 0x52808016u},
+        {0x0520748u, 0xf2c04015u, 0xf2c04015u, 0xf2c08015u},
         {0x0520684u, 0xb9400268u, 0xb9400268u, 0xf9400268u},
-        {0x0520688u, 0x52804009u, 0x52806009u, 0xb9400a69u},
+        {0x0520688u, 0x52804009u, 0x52804009u, 0xb9400a69u},
         {0x052068cu, 0xb9000a88u, 0xb9000a88u, 0xb9001289u},
         {0x0520690u, 0x2901a689u, 0x2901a689u, 0xf9000688u},
-        {0x166bc1cu, 0x52804008u, 0x52806008u, 0xb9400428u},
-        {0x166bc2cu, 0x52804008u, 0x52806008u, 0xb9400828u},
+        {0x166bc1cu, 0x52804008u, 0x52804008u, 0xb9400428u},
+        {0x166bc2cu, 0x52804008u, 0x52804008u, 0xb9400828u},
     };
     size_t nsh = sizeof sh_cases / sizeof sh_cases[0];
     for (size_t i = 0; i < nsh; i++) wr32(m, sh_cases[i].off, sh_cases[i].high);

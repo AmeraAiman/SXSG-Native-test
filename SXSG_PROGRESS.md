@@ -176,7 +176,11 @@
     - Sonic (`cf18321e388fe490cdf35e548c70716f`, 3 слова): `Low` (`512x512` тени `0x2282c30`, `g_BlurRate` off `0x228a8e4`, `FXAA` off `0x228b170`), `Medium` (`1024x1024`, blur off, FXAA on), `High` (`2048x2048`, blur on, FXAA on).
     - Пункт меню `Graphics` (`Low` / `Medium` / `High`, 2-битный сдвиг `OVM_QUALITY_SHIFT=11`, сохранение `graphics=` в `settings.txt` + миграция старого `quality=`, авто-`Low` на `< 2600 МГц`).
   - **Тесты и релизная сборка (`opt37`, `versionCode=41`):** 104/104 тестов в 18 наборах + проверка всех 14 слов Shadow и 3 слов Sonic по реальным `main.patched.bin` пройдены (`OK`); `libdmhost.so` (`2141 KB`) собран, APK `.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt37.apk` (SHA-256 `87afae4a6eae4319919dbba7ad4d4dca73d9354b70e3f9dd633035c958f2d52d`) проверен, скопирован в `/sdcard/` и установлен.
-- [ ] **Этап 21 (Опционально):**
+- [x] **Этап 21 (`opt38`, `versionCode=42` — Возврат освещения колец/лазеров, фикс цветов ARK и заметные пресеты `Low/Medium/High`):**
+  - **Свет колец, лазеров и охлаждение фрагментного конвейера (`front_android.c`, `gfx_vk_pipeline_cache.inc`):** `DM_VK_FP16=1` возвращён для всех устройств (оставляя безопасный `spv_fp16_safe_glsl` без `OpFDiv`/`Pow`/`Exp`/`Sqrt` и FP32 compute `DM_VK_FP16_CS=0` на флагманах), а `DM_SXS_FAST_SSSS` на флагманах снова отключён (`low_clock ? "1" : "0"`), убирая красно-синие артефакты Space Colony ARK и сохраняя чистый свет в выборе актов; `PCACHE_ABI=5` автоматически пересобирает кэш пайплайнов.
+  - **Живая разница пресетов Shadow (`loader.c`, 17 проверенных слов):** `SSAOJob` (`0x17182ac`), `ScreenBlurJob` (`0x170a37c`), `DOF2Job` (`0x16f7ff8`), `DirectionalRadialBlurJob` (`0x16fe014`) отключаются на `Low`/`Medium`, `CloudShadowJob` (`0x16cde34`) — на `Low`, каскады теней масштабируются `1 / 2 / 4` (`0x1738960`/`0x1738964`), `Bloom` остаётся стоковым, а размер карт теней использует строго степени двойки `512×512` (`Low`/`Medium`) и `1024×1024` (`High`) без некратного `768`.
+  - **Тесты и релизная сборка (`opt38`, `versionCode=42`):** 104/104 тестов в 18 наборах + сверка 17 слов Shadow и 3 слов Sonic по реальным `main.patched.bin` пройдены (`OK`); `libdmhost.so` (`2141 KB`) собран, APK `.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt38.apk` (SHA-256 `5ab9ad92e1b5e88a5c86e32f3e6d7e26ee35c5ec48971d61404e25fe1be1dfde`, `ZIP_STORED OK (38 entries)`) проверен, скопирован в `/sdcard/` и установлен (`versionCode=42`).
+- [ ] **Этап 22 (Опционально):**
   - Перенести оффсеты Sonic Generations v0 (`cf18321e388fe490cdf35e548c70716f`) на Sonic v1 (`d91c67509c6aed8d949e33c6b1aee307`), подтягивать при необходимости обновления из `upstream`.
 
 ---
@@ -199,32 +203,32 @@
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 \
   --ndk /data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-  --release --adrenotools --out .work/shadow1080-opt37
+  --release --adrenotools --out .work/shadow1080-opt38
 ```
 
-### Сборка APK `opt37` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
+### Сборка APK `opt38` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/tools/pack_sxsg_apk.py \
-  --libdmhost .work/shadow1080-opt37/libdmhost.so \
-  --adrenotools-dir .work/shadow1080-opt37 \
+  --libdmhost .work/shadow1080-opt38/libdmhost.so \
+  --adrenotools-dir .work/shadow1080-opt38 \
   --sxmp .work/sxsg-opt24/sxsg_mods.bin \
   --shadow-shaders .work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv \
   --sonic-shaders .work/sxsg-sonic-input/01005EA01C0FC001_build/android/shaders.dmsv \
-  --version-code 41 \
-  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt37.apk
+  --version-code 42 \
+  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt38.apk
 ```
 
 ### Проверка целостности и подписи APK
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 /data/data/com.termux/files/home/Android/Sdk/build-tools/36.0.0/apksigner verify \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt37.apk
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt38.apk
 ```
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt37.apk /data/local/tmp/opt37.apk && chmod 644 /data/local/tmp/opt37.apk && pm install -r /data/local/tmp/opt37.apk && rm -f /data/local/tmp/opt37.apk'
+su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt38.apk /data/local/tmp/opt38.apk && chmod 644 /data/local/tmp/opt38.apk && pm install -r /data/local/tmp/opt38.apk && rm -f /data/local/tmp/opt38.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)
