@@ -1056,5 +1056,143 @@ int main(void) {
         self.assertIn('"900p"', pres_src)
 
 
+class TestOpt35QualityPreset(unittest.TestCase):
+    def test_dm_game_quality_patch_roundtrip_and_guards(self):
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
+        code_block = csrc.between(
+            loader_src,
+            'typedef struct { module_t *m; uint32_t off, want; uint32_t was[24]; } game_code_word;',
+            '// Live target frame period for Sonic',
+        )
+        qual_fn = csrc.between(
+            loader_src,
+            'void dm_game_quality_patch(int perf) {',
+            'void load_modules(',
+        )
+        harness = r'''
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+
+typedef struct {
+    char name[64];
+    char build_id[65];
+    uint8_t *base;
+    uint64_t size;
+    uint64_t text_end;
+} module_t;
+
+static module_t g_mod[4];
+static int g_nmod = 1;
+#define LOG(...) do { if (0) printf(__VA_ARGS__); } while (0)
+''' + code_block + '\n' + qual_fn + r'''
+
+static uint32_t rd32(const module_t *m, uint32_t off) {
+    uint32_t v; memcpy(&v, m->base + off, sizeof v); return v;
+}
+static void wr32(module_t *m, uint32_t off, uint32_t v) {
+    memcpy(m->base + off, &v, sizeof v);
+}
+
+int main(void) {
+    (void)game_code_apply_words;
+    size_t alloc_sz = 0x1860000u;
+    uint8_t *raw = mmap(NULL, alloc_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    assert(raw != MAP_FAILED);
+    uint8_t *aligned = (uint8_t *)(((uintptr_t)raw + 0x3fffu) & ~(uintptr_t)0x3fffu);
+
+    module_t *m = &g_mod[0];
+    strcpy(m->name, "main");
+    strcpy(m->build_id, "29245e5bfa9bc355b168da16e9346b2a");
+    m->base = aligned;
+    m->size = 0x1850000u;
+    m->text_end = 0x1850000u;
+
+    struct { uint32_t off, stock, perf; } cases[] = {
+        {0x16fa398u, 0x1a9f07e1u, 0x2a1f03e1u},
+        {0x1702c20u, 0x1a9f17e1u, 0x2a1f03e1u},
+        {0x16f7ff8u, 0x1a9f07e1u, 0x2a1f03e1u},
+        {0x1701df0u, 0x1a9f07e1u, 0x2a1f03e1u},
+        {0x16fe014u, 0x1a9f07e1u, 0x2a1f03e1u},
+        {0x1726e20u, 0x1a9f07e1u, 0x2a1f03e1u},
+        {0x1738960u, 0x52800089u, 0x52800049u},
+        {0x1738964u, 0x7100111fu, 0x7100091fu},
+        {0x128f044u, 0xf2c08008u, 0xf2c04008u},
+        {0x128f04cu, 0x52808008u, 0x52804008u},
+        {0x0520740u, 0x52808016u, 0x52804016u},
+        {0x0520748u, 0xf2c08015u, 0xf2c04015u},
+        {0x0520684u, 0xf9400268u, 0xb9400268u},
+        {0x0520688u, 0xb9400a69u, 0x52804009u},
+        {0x052068cu, 0xb9001289u, 0xb9000a88u},
+        {0x0520690u, 0xf9000688u, 0x2901a689u},
+        {0x166bc1cu, 0xb9400428u, 0x52804008u},
+        {0x166bc2cu, 0xb9400828u, 0x52804008u},
+    };
+    size_t nc = sizeof cases / sizeof cases[0];
+    for (size_t i = 0; i < nc; i++) wr32(m, cases[i].off, cases[i].stock);
+
+    // Performance preset applies all 18 words cleanly.
+    dm_game_quality_patch(1);
+    for (size_t i = 0; i < nc; i++) assert(rd32(m, cases[i].off) == cases[i].perf);
+
+    // High preset restores every single word back to stock.
+    dm_game_quality_patch(0);
+    for (size_t i = 0; i < nc; i++) assert(rd32(m, cases[i].off) == cases[i].stock);
+
+    // Unexpected instruction prevents partial write.
+    uint32_t save0 = cases[0].stock;
+    mprotect(aligned + (cases[0].off & ~0x3fffu), 0x4000, PROT_READ | PROT_WRITE);
+    wr32(m, cases[0].off, 0xd503201fu);
+    dm_game_quality_patch(1);
+    assert(rd32(m, cases[0].off) == 0xd503201fu);
+    assert(rd32(m, cases[6].off) == cases[6].stock);
+    wr32(m, cases[0].off, save0);
+
+    // Non-Shadow build ID (Sonic) is left untouched.
+    strcpy(m->build_id, "cf18321e388fe490cdf35e548c70716f");
+    dm_game_quality_patch(1);
+    for (size_t i = 0; i < nc; i++) assert(rd32(m, cases[i].off) == cases[i].stock);
+
+    munmap(raw, alloc_sz);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt35_qual_') as tmp:
+            c = Path(tmp) / 'qual.c'
+            exe = Path(tmp) / 'qual'
+            c.write_text(harness, encoding='utf-8')
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_opt35_menu_bits_settings_and_ui(self):
+        ov_src = (ROOT / 'nxnative/dm/android/overlay_layout.h').read_text(encoding='utf-8')
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        pres_src = (ROOT / 'nxnative/dm/android/gfx_vk_present.c').read_text(encoding='utf-8')
+        tsv_src = (ROOT / 'nxnative/dm/settings.tsv').read_text(encoding='utf-8')
+
+        self.assertIn('OVM_QUALITY', ov_src)
+        self.assertIn('#define OVM_PER_TAB 8', ov_src)
+        self.assertIn('#define OVM_QUALITY_BIT 11', ov_src)
+        # Tab-2 bit 11 must not collide with FSR (9..10) or mode bits (16..19) or upper fields (20..30).
+        self.assertIn('#define OVM_FSR_SHIFT 9', ov_src)
+        self.assertIn('OVM_QUALITY_BIT', front_src)
+        self.assertIn('graphics_quality_init', front_src)
+        self.assertIn('graphics_quality_apply', front_src)
+        self.assertIn('quality=%d', front_src)
+        self.assertIn('dm_game_quality_patch(p)', front_src)
+        self.assertIn('[OVM_QUALITY] = "Quality"', pres_src)
+        self.assertIn('"Performance"', pres_src)
+        self.assertIn('DM_SXS_QUALITY\tbool\t0\tprofile\tlive', tsv_src)
+
+
 if __name__ == '__main__':
     unittest.main()

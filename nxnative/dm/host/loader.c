@@ -1014,6 +1014,44 @@ void dm_game_render_patch(int width, int height) {
     else LOG("[render] applied verified Shadow internal scene and view dimensions %dx%d (nvn GPU pool 1024 MiB)", width, height);
 }
 
+void dm_game_quality_patch(int perf) {
+    perf = !!perf;
+    module_t *main = NULL;
+    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "main")) { main = &g_mod[i]; break; }
+    if (!main) return;
+    if (strcmp(main->build_id, "29245e5bfa9bc355b168da16e9346b2a") != 0) {
+        LOG("[quality] no verified Shadow quality patch for build %s; module left unchanged",
+            main->build_id[0] ? main->build_id : "unknown");
+        return;
+    }
+    game_code_word words[20] = {0};
+    unsigned n = 0;
+    // 1. Optional post-processing RenderJobs: bypass cleanly via BaseJob::SetEnabled(false).
+    words[n++] = (game_code_word){main, 0x16fa398u, perf ? 0x2a1f03e1u : 0x1a9f07e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // BloomJob::UpdateEnable
+    words[n++] = (game_code_word){main, 0x1702c20u, perf ? 0x2a1f03e1u : 0x1a9f17e1u, {0x1a9f17e1u, 0x2a1f03e1u}}; // FXAAJob::UpdateEnable
+    words[n++] = (game_code_word){main, 0x16f7ff8u, perf ? 0x2a1f03e1u : 0x1a9f07e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // DOF2Job::UpdateEnable
+    words[n++] = (game_code_word){main, 0x1701df0u, perf ? 0x2a1f03e1u : 0x1a9f07e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // ChromaticAberrationJob::UpdateEnable
+    words[n++] = (game_code_word){main, 0x16fe014u, perf ? 0x2a1f03e1u : 0x1a9f07e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // DirectionalRadialBlurJob::UpdateEnable
+    words[n++] = (game_code_word){main, 0x1726e20u, perf ? 0x2a1f03e1u : 0x1a9f07e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // VignetteJob::UpdateEnable
+    // 2. Cap shadow map cascades from 4 to 2 (near + mid) in ShadowMapRenderJob::Execute.
+    words[n++] = (game_code_word){main, 0x1738960u, perf ? 0x52800049u : 0x52800089u, {0x52800089u, 0x52800049u}}; // mov w9, #4 -> #2
+    words[n++] = (game_code_word){main, 0x1738964u, perf ? 0x7100091fu : 0x7100111fu, {0x7100111fu, 0x7100091fu}}; // cmp w8, #4 -> #2
+    // 3. Halve shadow map dimensions 1024x1024 -> 512x512 across ctor, create, setter, and change callback.
+    words[n++] = (game_code_word){main, 0x128f044u, perf ? 0xf2c04008u : 0xf2c08008u, {0xf2c08008u, 0xf2c04008u}}; // FxRenderTargetSetting ctor width
+    words[n++] = (game_code_word){main, 0x128f04cu, perf ? 0x52804008u : 0x52808008u, {0x52808008u, 0x52804008u}}; // FxRenderTargetSetting ctor height
+    words[n++] = (game_code_word){main, 0x0520740u, perf ? 0x52804016u : 0x52808016u, {0x52808016u, 0x52804016u}}; // CreateFxRenderTargetSetting h
+    words[n++] = (game_code_word){main, 0x0520748u, perf ? 0xf2c04015u : 0xf2c08015u, {0xf2c08015u, 0xf2c04015u}}; // CreateFxRenderTargetSetting w
+    words[n++] = (game_code_word){main, 0x0520684u, perf ? 0xb9400268u : 0xf9400268u, {0xf9400268u, 0xb9400268u}}; // SetFxRenderTargetSetting load dofScale
+    words[n++] = (game_code_word){main, 0x0520688u, perf ? 0x52804009u : 0xb9400a69u, {0xb9400a69u, 0x52804009u}}; // SetFxRenderTargetSetting 512 vs [x19,#8]
+    words[n++] = (game_code_word){main, 0x052068cu, perf ? 0xb9000a88u : 0xb9001289u, {0xb9001289u, 0xb9000a88u}}; // SetFxRenderTargetSetting store dofScale
+    words[n++] = (game_code_word){main, 0x0520690u, perf ? 0x2901a689u : 0xf9000688u, {0xf9000688u, 0x2901a689u}}; // SetFxRenderTargetSetting stp 512,512 vs str x8
+    words[n++] = (game_code_word){main, 0x166bc1cu, perf ? 0x52804008u : 0xb9400428u, {0xb9400428u, 0x52804008u}}; // FxRenderTargetSetting cb width compare
+    words[n++] = (game_code_word){main, 0x166bc2cu, perf ? 0x52804008u : 0xb9400828u, {0xb9400828u, 0x52804008u}}; // FxRenderTargetSetting cb height compare
+    if (!game_code_apply_words(words, n, perf)) return;
+    LOG("[quality] applied verified Shadow quality preset: %s (bloom/fxaa/dof/ca/radial/vignette=%s, shadows=%s)",
+        perf ? "Performance" : "High", perf ? "off" : "stock", perf ? "512x512x2" : "1024x1024x4");
+}
+
 void load_modules(const char *dir, const char **names, int n) {
     // Map everything and parse the symbol tables first, then relocate all at once (cross-module symbols must all be in place first)
     // DM_BOOTPROF: breakdown of ① host loading (milliseconds), to set the upper bound for ③ pre-relocation / mmap
@@ -1038,6 +1076,8 @@ void load_modules(const char *dir, const char **names, int n) {
     force_check();
     { const char *fps = getenv("DM_GAMEPATCH_FPS"); if (fps && *fps) dm_game_fps_patch(atoi(fps)); }
     { const char *ew = getenv("DM_GAME_RENDER_WIDTH"), *eh = getenv("DM_GAME_RENDER_HEIGHT"); if (ew && eh) dm_game_render_patch(atoi(ew), atoi(eh)); }
+    { const char *q = getenv("DM_SXS_QUALITY");
+      if (q && *q) dm_game_quality_patch(!strcmp(q, "1") || !strcmp(q, "perf") || !strcmp(q, "low") || atoi(q) > 0); }
     preload_nros(dir);   // mapped now, relocated when the game loads them (hle_ro.c)
     { void hlecount_seal(void); hlecount_seal(); }   // DM_HLECOUNT: relocation done, seal the counting stub pages as read-only executable
     if (getenv("DM_SYMCHECK")) LOG("DM_SYMCHECK: %lu symbol lookups at load time, hash and linear disagree %lu", g_symchk_n, g_symchk_bad);

@@ -293,6 +293,7 @@ static _Atomic int g_set_render_scale = 2; // 0=0.50x, 1=0.75x, 2=1.00x of the s
 static _Atomic int g_set_resolution = 1; // 0=1080p, 1=720p, 2=540p, 3=480p, 4=360p, 5=900p
 static _Atomic int g_set_driver = 0;       // 0=System, 1=the Turnip library packaged in this APK
 static _Atomic int g_set_fsr;
+static _Atomic int g_set_quality;
 static _Atomic int g_turnip_allowed;
 static long sxsg_cpu_max_mhz(void);
 static char g_turnip_driver[128];          // captured from env.txt before a System selection clears DM_VK_DRIVER
@@ -362,6 +363,26 @@ static void graphics_fsr_init(int fsr_setting) {
         graphics_fsr_apply(def_on);
     }
 }
+static void graphics_quality_apply(int perf, int apply_live) {
+    int p = !!perf;
+    atomic_store(&g_set_quality, p);
+    setenv("DM_SXS_QUALITY", p ? "1" : "0", 1);
+    if (apply_live) dm_game_quality_patch(p);
+    LOG("[graphics] quality preset: %s", p ? "Performance" : "High");
+}
+static void graphics_quality_init(int quality_setting) {
+    const char *env_q = getenv("DM_SXS_QUALITY");
+    if (quality_setting >= 0) {
+        graphics_quality_apply(quality_setting, 0);
+    } else if (env_q && *env_q) {
+        int p = !strcmp(env_q, "1") || !strcmp(env_q, "perf") || !strcmp(env_q, "low") || atoi(env_q) > 0;
+        graphics_quality_apply(p, 0);
+    } else {
+        long max_mhz = sxsg_cpu_max_mhz();
+        int def_perf = (max_mhz > 0 && max_mhz < 2600) ? 1 : 0;
+        graphics_quality_apply(def_perf, 0);
+    }
+}
 static void settings_load(void) {
     const char *packaged_driver = getenv("DM_VK_DRIVER");
     if (!packaged_driver || !*packaged_driver) {
@@ -377,9 +398,17 @@ static void settings_load(void) {
     snprintf(g_turnip_driver, sizeof g_turnip_driver, "%s", packaged_driver ? packaged_driver : "");
     atomic_store(&g_turnip_allowed, g_turnip_driver[0] && turnip_supported_device());
     int driver_setting = -1; // absent means use the APK's packaged driver when this GPU supports it
-    int fsr_setting = -1;
+    int fsr_setting = -1, quality_setting = -1, res_setting = -1;
     char p[600]; snprintf(p, sizeof p, "%s/settings.txt", g_root); FILE *f = fopen(p, "r"); char line[128];
-    if (!f) { graphics_driver_apply(atomic_load(&g_turnip_allowed)); graphics_fsr_init(-1); graphics_settings_apply(0); return; }
+    if (!f) {
+        long max_mhz = sxsg_cpu_max_mhz();
+        if (max_mhz > 0 && max_mhz < 2600) atomic_store(&g_set_resolution, 2);
+        graphics_driver_apply(atomic_load(&g_turnip_allowed));
+        graphics_fsr_init(-1);
+        graphics_quality_init(-1);
+        graphics_settings_apply(0);
+        return;
+    }
     while (fgets(line, sizeof line, f)) { int v; if (sscanf(line, "overlay=%d", &v) == 1) atomic_store(&g_set_overlay, v != 0); else if (sscanf(line, "rumble=%d", &v) == 1) atomic_store(&g_set_rumble, v != 0);
         else if (sscanf(line, "fps=%d", &v) == 1) atomic_store(&g_set_fps, v != 0);
         else if (sscanf(line, "graphics_diagnostics=%d", &v) == 1) atomic_store(&g_graphics_diagnostics, v == 1);
@@ -407,7 +436,8 @@ static void settings_load(void) {
         }
         else if (sscanf(line, "driver=%d", &v) == 1) driver_setting = v != 0;
         else if (sscanf(line, "fsr=%d", &v) == 1) fsr_setting = v < 0 ? 0 : v > 2 ? 2 : v;
-        else if (sscanf(line, "resolution=%d", &v) == 1 && v >= 0 && v < 6) atomic_store(&g_set_resolution, v);
+        else if (sscanf(line, "quality=%d", &v) == 1) quality_setting = (v != 0);
+        else if (sscanf(line, "resolution=%d", &v) == 1 && v >= 0 && v < 6) res_setting = v;
         else if (sscanf(line, "opacity=%d", &v) == 1) atomic_store(&g_set_opacity, v < OV_OPACITY_MIN ? OV_OPACITY_MIN : v > OV_OPACITY_MAX ? OV_OPACITY_MAX : v);
         else if (sscanf(line, "grid=%d", &v) == 1) atomic_store(&g_set_grid, v != 0);
         else if (sscanf(line, "labels=%d", &v) == 1) atomic_store(&g_set_labels, v != 0);
@@ -424,8 +454,14 @@ static void settings_load(void) {
         else if (sscanf(line, "menu_y=%d", &v) == 1 && v >= 0 && v <= 10000) { int m = ctl_named("menu"); for (int l = 0; l < 2 && m >= 0; l++) atomic_store(&g_cust[0][l][m][1], v + 1); }   // the editor
     }
     fclose(f);
+    if (res_setting >= 0) atomic_store(&g_set_resolution, res_setting);
+    else {
+        long max_mhz = sxsg_cpu_max_mhz();
+        if (max_mhz > 0 && max_mhz < 2600) atomic_store(&g_set_resolution, 2);
+    }
     graphics_driver_apply(driver_setting < 0 ? atomic_load(&g_turnip_allowed) : driver_setting);
     graphics_fsr_init(fsr_setting);
+    graphics_quality_init(quality_setting);
     graphics_settings_apply(0);
 }
 static void settings_save(void) {
@@ -437,6 +473,7 @@ static void settings_save(void) {
     fprintf(f, "render_scale=%d\n", atomic_load(&g_set_render_scale));
     fprintf(f, "driver=%d\n", atomic_load(&g_set_driver));
     fprintf(f, "fsr=%d\n", atomic_load(&g_set_fsr));
+    fprintf(f, "quality=%d\n", atomic_load(&g_set_quality));
     int target = atomic_load(&g_target_fps);
     if (target) fprintf(f, "target_fps=%d\n", TARGET_FPS[target]);
     if (atomic_load(&g_set_labels) >= 0) fprintf(f, "labels=%d\n", atomic_load(&g_set_labels));   // (only once the player chose: until then env.txt decides)
@@ -954,7 +991,7 @@ int dm_menu_state(void) {
     if (atomic_load(&g_sp_on)) return OVS_ST | (atomic_load(&g_sp_hi) + 1) << 4 | (atomic_load(&g_sp_ver) & 255) << 20;
     int tab = atomic_load(&g_menu_tab);
     return atomic_load(&g_set_overlay) | atomic_load(&g_set_rumble) << 1 | (dm_opmode() != 0) << 2 | atomic_load(&g_set_fps) << 3 | (atomic_load(&g_menu_hi) + 1) << 4 |
-           (tab & 1) << 8 | (tab & 2) << 18 | atomic_load(&g_target_fps) << 29 | (tab == 2 ? (atomic_load(&g_set_fsr) & 3) << OVM_FSR_SHIFT : atomic_load(&g_set_opacity) << 9) | (tab == 2 ? ((atomic_load(&g_set_render_scale) & 3) << 20 | (atomic_load(&g_set_driver) & 1) << 22 | (atomic_load(&g_set_resolution) & 7) << OVM_RESOLUTION_SHIFT | atomic_load(&g_turnip_allowed) << 27 | atomic_load(&g_graphics_diagnostics) << OVM_DIAGNOSTICS_BIT) : (atomic_load(&g_sv_st) << 20 | (atomic_load(&g_sv_n) & 15) << 24)) | (tab == 0 ? (atomic_load(&g_set_scheme) & 3) << 26 : 0) | pad_labels() << 28;
+           (tab & 1) << 8 | (tab & 2) << 18 | atomic_load(&g_target_fps) << 29 | (tab == 2 ? ((atomic_load(&g_set_fsr) & 3) << OVM_FSR_SHIFT) | ((atomic_load(&g_set_quality) & 1) << OVM_QUALITY_BIT) : atomic_load(&g_set_opacity) << 9) | (tab == 2 ? ((atomic_load(&g_set_render_scale) & 3) << 20 | (atomic_load(&g_set_driver) & 1) << 22 | (atomic_load(&g_set_resolution) & 7) << OVM_RESOLUTION_SHIFT | atomic_load(&g_turnip_allowed) << 27 | atomic_load(&g_graphics_diagnostics) << OVM_DIAGNOSTICS_BIT) : (atomic_load(&g_sv_st) << 20 | (atomic_load(&g_sv_n) & 15) << 24)) | (tab == 0 ? (atomic_load(&g_set_scheme) & 3) << 26 : 0) | pad_labels() << 28;
 }
 int dm_overlay_fps(void) { return atomic_load(&g_set_fps) && !atomic_load(&g_menu); }   // gfx_vk_present.c draws the counter (not while the menu holds the game)
 static void menu_open(int hi) {
@@ -1002,6 +1039,7 @@ static void menu_do(int item) {
     else if (item == OVM_RUMBLE) { int on = !atomic_load(&g_set_rumble); atomic_store(&g_set_rumble, on); dm_haptics_android_set(on); settings_save(); }
     else if (item == OVM_FPS) { atomic_store(&g_set_fps, !atomic_load(&g_set_fps)); settings_save(); }
     else if (item == OVM_FSR) { graphics_fsr_apply((atomic_load(&g_set_fsr) + 1) % 3); settings_save(); }
+    else if (item == OVM_QUALITY) { graphics_quality_apply(!atomic_load(&g_set_quality), 1); settings_save(); }
     else if (item == OVM_DIAGNOSTICS) { atomic_store(&g_graphics_diagnostics, !atomic_load(&g_graphics_diagnostics)); settings_save(); }
     else if (item == OVM_TARGET) {
         int t = (atomic_load(&g_target_fps) + 1) % 4;
