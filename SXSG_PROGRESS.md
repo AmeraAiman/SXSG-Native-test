@@ -162,7 +162,13 @@
   - **Нативные пресеты Shadow (`nxnative/dm/host/loader.c`, `dm.h`, `settings.tsv`):** добавлена функция `dm_game_quality_patch(int perf)` (для verified Shadow `29245e5bfa9bc355b168da16e9346b2a`, 18 проверенных AArch64-слов, `DM_SXS_QUALITY`), на лету переключающая нативные Needle RenderJobs (`BloomJob`, `FXAAJob`, `DOF2Job`, `ChromaticAberrationJob`, `DirectionalRadialBlurJob`, `VignetteJob`) через `BaseJob::SetEnabled(false)`, ограничивающая каскады теней с `4` до `2` (`ShadowMapRenderJob::Execute` `0x1738960/64`) и снижающая разрешение теневых карт `1024x1024 -> 512x512` в конструкторе/создании/сеттере/коллбэке `FxRenderTargetSetting` (`0x128f044/4c`, `0x520740/48`, `0x520684..90`, `0x166bc1c/2c`) без разрыва UVs, геймплея, освещения и HUD; в режиме `High` все 18 инструкций атомарно восстанавливаются в сток.
   - **Пункт `Quality` в меню Graphics и дефолты для слабых SoC (`overlay_layout.h`, `front_android.c`, `gfx_vk_present.c`):** во вкладку Graphics добавлена живая кнопка `Quality` (`High` / `Performance`, `OVM_PER_TAB=8`, безопасный бит `OVM_QUALITY_BIT=11`, сохранение `quality=` в `settings.txt`), авто-включающаяся в `Performance` (и `540p` при отсутствии `resolution=`) на средне-бюджетных SoC (`sxsg_cpu_max_mhz() < 2600`, например Redmi Adreno 618), оставляя `High` по умолчанию на флагманах с возможностью ручного переключения на обоих классах устройств.
   - **Тесты и релизная сборка (`opt35`, `versionCode=39`):** 107/107 тестов в 18 наборах пройдены (`OK`, включая `TestOpt35QualityPreset`); `libdmhost.so` (`2142 KB`) собран, APK `.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt35.apk` (SHA-256 `68945656daf1957b28f3292959fe1c681a3e07de7605788654a2efffcad3ba30`) проверен, скопирован в `/sdcard/` и установлен.
-- [ ] **Этап 19 (Опционально):**
+- [x] **Этап 19 (`opt36`, `versionCode=40` — Фикс зависания картинки в `Quality: Performance`, исправление артефактов ARK/выбора актов, отмена теплового троттлинга и реальное снижение нагрева CPU):**
+  - **Починённый пресет `Quality: Performance` (`nxnative/dm/host/loader.c`):** убрано отключение цепочечных джобов `FXAAJob`/`ChromaticAberrationJob`/`VignetteJob` (дававшее замирание кадра без переключения выходного буфера `0x35/0x36`), добавлен живой обход чтения `FxBloomParameter->enable` в Tonemap (`0x16fc234`); в итоге `Performance` безопасно отключает `Bloom` + `DOF2` + `RadialBlur` и урезает тени до `512x512x2` (16 проверенных слов).
+  - **Чистая графика флагманов и удаление артефактов (`nxnative/dm/android/front_android.c`, `gfx_vk_pipeline_cache.inc`):** на флагманах (`!low_clock`) по умолчанию возвращены точный FP32 (`DM_VK_FP16=0`, `DM_VK_FP16_CS=0`), стоковый `LRZ touch` и полная отрисовка `SSSS` кожи (`DM_SXS_FAST_SSSS=0`, на слабых SoC `< 2600 MHz` сохраняется быстрый режим), а `PCACHE_ABI=3` автоматически пересобирает кэш пайплайнов (убирает артефакты взрыва пушки в Space Colony ARK и чёрную модель Shadow при выборе актов).
+  - **Снятие искусственного теплового троттлинга (`nxnative/dm/android/perf_android.c`, `settings.tsv`):** `DM_THERMAL_PACE` выключен по умолчанию (`0`, опционально включается через `env.txt`), удалены искусственное растягивание целевого периода `ADPF thermal tier 1/2/3`, занижение `hint_report` (`40-90%` `hot_lo/mid/hi`) и срез рабочих потоков (`max_extra=1`), игнорируются всплески загрузочных экранов (`>= 2.5x` периода), убрав плавающий FPS на 60/120 Гц.
+  - **Снижение реального нагрева CPU в хабе и уровнях (`nxnative/dm/android/front_android.c`, `gfx_vk_exec_pipelines.inc`, `gfx_vk_exec_xfb.inc`):** `DM_PIN_GUEST=perf` теперь удерживает рабочие потоки обоих режимов (Shadow и Sonic), а также фоновую компиляцию `vk prewarm` и `vk compute warm` вне 4.32 ГГц Prime-ядер; `temp_watch()` при наличии подсистемных датчиков (`cpuss`/`gpuss`) читает их вместо скачущих одиночных ядер.
+  - **Тесты и релизная сборка (`opt36`, `versionCode=40`):** 107/107 тестов в 18 наборах пройдены (`OK`); `libdmhost.so` (`2140 KB`) собран, APK `.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt36.apk` (SHA-256 `1bcea6c5fa2389754f78c7971b935c20d9a1bb9359dbde89aed91fa0a10237bf`) проверен, скопирован в `/sdcard/` и установлен.
+- [ ] **Этап 20 (Опционально):**
   - Перенести оффсеты Sonic Generations v0 (`cf18321e388fe490cdf35e548c70716f`) на Sonic v1 (`d91c67509c6aed8d949e33c6b1aee307`), подтягивать при необходимости обновления из `upstream`.
 
 ---
@@ -185,32 +191,32 @@
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 \
   --ndk /data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-  --release --adrenotools --out .work/shadow1080-opt35
+  --release --adrenotools --out .work/shadow1080-opt36
 ```
 
-### Сборка APK `opt35` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
+### Сборка APK `opt36` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/tools/pack_sxsg_apk.py \
-  --libdmhost .work/shadow1080-opt35/libdmhost.so \
-  --adrenotools-dir .work/shadow1080-opt35 \
+  --libdmhost .work/shadow1080-opt36/libdmhost.so \
+  --adrenotools-dir .work/shadow1080-opt36 \
   --sxmp .work/sxsg-opt24/sxsg_mods.bin \
   --shadow-shaders .work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv \
   --sonic-shaders .work/sxsg-sonic-input/01005EA01C0FC001_build/android/shaders.dmsv \
-  --version-code 39 \
-  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt35.apk
+  --version-code 40 \
+  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt36.apk
 ```
 
 ### Проверка целостности и подписи APK
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 /data/data/com.termux/files/home/Android/Sdk/build-tools/36.0.0/apksigner verify \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt35.apk
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt36.apk
 ```
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt35.apk /data/local/tmp/opt35.apk && chmod 644 /data/local/tmp/opt35.apk && pm install -r /data/local/tmp/opt35.apk && rm -f /data/local/tmp/opt35.apk'
+su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt36.apk /data/local/tmp/opt36.apk && chmod 644 /data/local/tmp/opt36.apk && pm install -r /data/local/tmp/opt36.apk && rm -f /data/local/tmp/opt36.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)

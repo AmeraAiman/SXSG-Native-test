@@ -205,10 +205,12 @@ static void pipe_record(const pkey *k) {   // (under g_pipe_mu: only queued here
 }
 extern __attribute__((weak)) void dm_android_temps(int *soc, int *bat);
 extern __attribute__((weak)) int dm_android_thermal_status(void);
+extern __attribute__((weak)) void dm_perf_guest_thread(void);
 static pkey *g_pw; static size_t g_pw_n; static volatile size_t g_pw_next, g_pw_done;
 static void *prewarm_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk prewarm");
     setpriority(PRIO_PROCESS, 0, 15);   // keep prewarm at background priority so it does not compete with gameplay or soak SoC clocks
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     for (;;) {
         size_t i = __atomic_fetch_add(&g_pw_next, 1, __ATOMIC_RELAXED); if (i >= g_pw_n) break;
         const pkey *k = &g_pw[i]; uint64_t kh = driver_hash(k, sizeof *k);

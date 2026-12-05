@@ -428,8 +428,10 @@ static VkPipeline compute_build(vkshader_t *cs, uint64_t um, uint64_t im) {   //
 #define CPIPE_MAGIC 0x31505043u   // "CPP1"
 static uint64_t (*g_cpw)[3]; static size_t g_cpw_n;
 static void cpipe_record_init(FILE *f, const uint64_t (*rows)[3], size_t n);
+extern __attribute__((weak)) void dm_perf_guest_thread(void);
 static void *compute_warm(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk compute warm"); setpriority(PRIO_PROCESS, 0, 15);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     const char *warm_all_e = getenv("DM_VK_COMPUTE_WARM_ALL");
     int use_rec = !(warm_all_e && atoi(warm_all_e) > 0) && g_cpw_n > 0;
     static uint64_t keys[4096]; int n = 0;

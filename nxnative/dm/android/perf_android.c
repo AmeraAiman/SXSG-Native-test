@@ -187,8 +187,7 @@ static void hint_threads_scan(int32_t self) {
         int sonic = dm_program_index() == 1;
         long hz = sysconf(_SC_CLK_TCK); double need = (sonic ? 0.08 : 0.15) * secs * (double)(hz > 0 ? hz : 100);
         int max_extra = sonic ? 7 : 3;
-        if (g_soc_c >= 76 || g_bat_c >= 40) max_extra = 1;   // trim extra boosted ADPF worker threads under thermal load
-        for (int k = 0; k < max_extra; k++) {   // Sonic uses 15 worker threads (up to all 8 ADPF slots); Shadow stays cool at 4
+        for (int k = 0; k < max_extra; k++) {   // Sonic uses 15 worker threads (up to all 8 ADPF slots); Shadow uses 4
             int best = -1; uint64_t bu = 0;
             for (int i = 0; i < nc; i++) {
                 if (cur[i].tid == self || cur[i].warm) continue;
@@ -363,29 +362,11 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     int64_t cpu_w = w > pq ? w - pq : 0;
     int64_t gpu_w = g_frame_gpu > 0 ? g_frame_gpu : 0;
     int64_t rep_w = w, rep_cpu = cpu_w, rep_gpu = gpu_w;
-    int hot_hi = (g_soc_c >= 80 || g_bat_c >= 41 || g_therm_status >= 3);
-    int hot_mid = !hot_hi && (g_soc_c >= 74 || g_bat_c >= 40 || g_therm_status >= 2);
-    int hot_lo = !hot_hi && !hot_mid && (g_soc_c >= 68 || g_bat_c >= 39 || g_therm_status >= 1);
-    if (hot_hi) {
-        int64_t cap = target * 55 / 100, ccap = target * 40 / 100;
-        if (rep_w > cap) rep_w = cap;
+    if (gpu_w > target * 80 / 100 && cpu_w < target * 70 / 100) {
+        // GPU-bound frame with fast CPU: cap reported CPU work so ADPF doesn't peg Prime cores unnecessarily.
+        int64_t ccap = target * 80 / 100;
         if (rep_cpu > ccap) rep_cpu = ccap;
-        if (rep_gpu > cap) rep_gpu = cap;
-    } else if (hot_mid) {
-        int64_t cap = target * 75 / 100, ccap = target * 55 / 100, gcap = target * 72 / 100;
-        if (rep_w > cap) rep_w = cap;
-        if (rep_cpu > ccap) rep_cpu = ccap;
-        if (rep_gpu > gcap) rep_gpu = gcap;
-    } else if (hot_lo) {
-        int64_t cap = target * 90 / 100, ccap = target * 75 / 100, gcap = target * 88 / 100;
-        if (rep_w > cap) rep_w = cap;
-        if (rep_cpu > ccap) rep_cpu = ccap;
-        if (rep_gpu > gcap) rep_gpu = gcap;
-    } else if (gpu_w > target * 80 / 100 && cpu_w < target * 70 / 100) {
-        // GPU-bound frame with fast CPU: do not report total > target and push Prime cores to max boost.
-        int64_t cap = target * 85 / 100, ccap = target * 65 / 100;
-        if (rep_w > cap) rep_w = cpu_w < cap ? cpu_w : cap;
-        if (rep_cpu > ccap) rep_cpu = ccap;
+        if (rep_w > target) rep_w = target;
     }
     if (H.report2) {
         AWorkDuration *d = g_wd;
@@ -394,17 +375,16 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     } else H.report(g_hint, rep_w);
     static int over; static int64_t last;
     int hi_rate = target < 12000000ll;
-    int64_t thresh = hi_rate ? target * (sonic ? 105 : 125) / 100 : target * 105 / 100;
-    int64_t cool_ns = sonic ? (hi_rate ? 750000000ll : 500000000ll) : (hi_rate ? 3000000000ll : 2000000000ll);
-    int need_over = !sonic ? 5 : 3;
+    int64_t thresh = hi_rate ? target * (sonic ? 105 : 120) / 100 : target * 105 / 100;
+    int64_t cool_ns = sonic ? (hi_rate ? 750000000ll : 500000000ll) : (hi_rate ? 2500000000ll : 1500000000ll);
+    int need_over = !sonic ? 4 : 3;
     int gpu_pct = (hi_rate && sonic) ? 65 : 70;
-    int soc_lim = sonic ? 74 : 64, bat_lim = sonic ? 39 : 37;
     int64_t worst = w - pace > g_frame_gpu ? w - pace : g_frame_gpu;
-    over = worst > thresh ? over + 1 : 0;
+    // Ignore loading-screen stalls (>2.5x frame period) so shader/asset loads do not boost clocks unnecessarily.
+    over = (worst > thresh && w - pace < target * 250 / 100) ? over + 1 : 0;
     bool want_cpu = cpu_w > target * 75 / 100 || g_frame_gpu <= target * 70 / 100;
     bool want_gpu = g_frame_gpu > target * gpu_pct / 100;
-    int temp_ok = (g_soc_c <= -100 || g_soc_c < soc_lim) && (g_bat_c <= -100 || g_bat_c < bat_lim) && (g_therm_status < 1) && (g_soc_c > -100 || g_bat_c > -100 || g_therm_status >= 0);
-    if (H.increase && !(hot_lo || hot_mid || hot_hi) && over >= need_over && now - last > cool_ns && temp_ok && (want_cpu || want_gpu)) {
+    if (H.increase && over >= need_over && now - last > cool_ns && g_therm_status < 3 && (want_cpu || want_gpu)) {
         last = now; int r = H.increase(g_hint, want_cpu, want_gpu, "frame over its period");
         static int n; if (n++ < 5) LOG("[perf] ADPF load increase signalled (work %.1f ms, GPU %.1f ms, target %.1f ms)%s", w / 1e6, g_frame_gpu / 1e6, target / 1e6, r ? " refused" : "");
     }
@@ -496,55 +476,14 @@ void dm_perf_frame(double period) {
     if (t - g_temp_ts > 2000000000ll) { g_temp_ts = t; dm_android_temps(&g_soc_c, &g_bat_c); g_therm_status = dm_android_thermal_status(); }
     int has_temp = (g_soc_c > -100 || g_bat_c > -100 || g_therm_status >= 0);
     if (g_hint) {
-        static int thermal_lvl;
-        int prev_tl = thermal_lvl;
         int64_t hint_p = p;
-        int soc_hi = p < 12000000ll ? 78 : p <= 20000000ll ? 82 : 88;
-        int soc_md = p < 12000000ll ? 72 : p <= 20000000ll ? 76 : 82;
-        int soc_lo = p < 12000000ll ? 65 : p <= 20000000ll ? 70 : 76;
-        int rel_2  = soc_hi - (p < 12000000ll ? 5 : 6);
-        int rel_1  = soc_md - (p < 12000000ll ? 5 : 6);
-        int rel_0  = soc_lo - (p < 12000000ll ? 5 : 6);
-        int bat_hi = p < 12000000ll ? 41 : p <= 20000000ll ? 42 : 43;
-        int bat_md = p < 12000000ll ? 40 : p <= 20000000ll ? 40 : 42;
-        int bat_lo = p < 12000000ll ? 38 : p <= 20000000ll ? 39 : 40;
-        int brel_2 = bat_hi - 2, brel_1 = bat_md - 2, brel_0 = bat_lo - 2;
-        int soc_below_2 = (g_soc_c <= -100 || g_soc_c < rel_2);
-        int soc_below_1 = (g_soc_c <= -100 || g_soc_c < rel_1);
-        int soc_below_0 = (g_soc_c <= -100 || g_soc_c < rel_0);
-        int bat_below_2 = (g_bat_c <= -100 || g_bat_c < brel_2);
-        int bat_below_1 = (g_bat_c <= -100 || g_bat_c < brel_1);
-        int bat_below_0 = (g_bat_c <= -100 || g_bat_c < brel_0);
-        int ts_below_2 = (g_therm_status < 3);
-        int ts_below_1 = (g_therm_status < 2);
-        int ts_below_0 = (g_therm_status < 1);
-        if (g_soc_c >= soc_hi || g_bat_c >= bat_hi || g_therm_status >= 3) thermal_lvl = 3;
-        else if (thermal_lvl == 3 && has_temp && soc_below_2 && bat_below_2 && ts_below_2) thermal_lvl = 2;
-        else if (thermal_lvl < 2 && (g_soc_c >= soc_md || g_bat_c >= bat_md || g_therm_status >= 2)) thermal_lvl = 2;
-        else if (thermal_lvl == 2 && has_temp && soc_below_1 && bat_below_1 && ts_below_1) thermal_lvl = 1;
-        else if (thermal_lvl == 0 && (g_soc_c >= soc_lo || g_bat_c >= bat_lo || g_therm_status >= 1)) thermal_lvl = 1;
-        else if (thermal_lvl == 1 && has_temp && soc_below_0 && bat_below_0 && ts_below_0) thermal_lvl = 0;
-        if (p < 12000000ll) {
-            if (thermal_lvl == 3) hint_p = 16666667ll;
-            else if (thermal_lvl == 2) hint_p = p * 160 / 100;
-            else if (thermal_lvl == 1) hint_p = p * 125 / 100;
-        } else if (p <= 20000000ll) {
-            if (thermal_lvl == 3) hint_p = p * 160 / 100;
-            else if (thermal_lvl == 2) hint_p = p * 135 / 100;
-            else if (thermal_lvl == 1) hint_p = p * 115 / 100;
-            else if (dm_program_index() == 1 && (g_soc_c <= -100 || g_soc_c < 72) && (g_bat_c <= -100 || g_bat_c < 39) && g_therm_status < 1) {
-                hint_p = p * 85 / 100;   // 14.17 ms ADPF target for 60 FPS Sonic keeps clocks above heavy-draw spikes
-            }
-        } else {
-            if (thermal_lvl == 3) hint_p = p * 140 / 100;
-            else if (thermal_lvl == 2) hint_p = p * 125 / 100;
-            else if (thermal_lvl == 1) hint_p = p * 110 / 100;
+        if (p >= 14000000ll && p <= 20000000ll && dm_program_index() == 1) {
+            hint_p = p * 85 / 100;   // 14.17 ms ADPF target for 60 FPS Sonic keeps clocks above heavy-draw spikes
         }
-        if (thermal_lvl != prev_tl) LOG("[perf] ADPF thermal tier %d (SoC %d C, bat %d C, ts %d, target %.2f ms)", thermal_lvl, g_soc_c, g_bat_c, g_therm_status, hint_p / 1e6);
         if (hint_p != g_hint_target && H.update) { H.update(g_hint, hint_p); g_hint_target = hint_p; }
     }
     static int therm_pace_on = -1;
-    if (therm_pace_on < 0) { const char *e = getenv("DM_THERMAL_PACE"); therm_pace_on = !(e && !atoi(e)); }
+    if (therm_pace_on < 0) { const char *e = getenv("DM_THERMAL_PACE"); therm_pace_on = e && atoi(e) != 0; }
     int prev_tp = atomic_load(&g_therm_pace), tp = prev_tp;
     if (!therm_pace_on || !has_temp) {
         tp = 0;

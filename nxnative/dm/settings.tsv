@@ -235,7 +235,7 @@ DM_TEST_SWKBD_HOLD_MS	int		debug	?	hle_swkbd.c
 DM_TEST_SWKBD_LAG_MS	int		debug	?	hle_swkbd.c	test: slow down "keyboard handed back → the game's thread gets the result" to verify that auto-accept does not jump the gun // front end path cleanup (dm_cursor.c): auto-accept after the name is typed on the naming page
 DM_TEST_UP_LEAK	str		debug,ios	?	nvn_mtl.m	test switch DM_TEST_UP_LEAK=1: do not retire the old block, as before the fix (for comparison, to measure the leak)
 DM_TEST_UP_LOST	int		debug,ios	?	nvn_mtl.m	
-DM_THERMAL_PACE	bool	1	profile	live	perf_android.c	1 = automatically step frame pacing down under sustained high SoC/battery temperature (0 = off)
+DM_THERMAL_PACE	bool	0	profile	live	perf_android.c	1 = automatically step frame pacing down under sustained high SoC/battery temperature (0 = off)
 DM_THR	str		debug	?	main.c	
 DM_THRCPU	str		debug,ios	?	memstat.m	
 DM_TIME_OFFSET	str		debug	start	hle_time.c	the user clocks run that many seconds from the device's time (a test jumps to the next day or hour without changing the device's clock); the steady clock is unchanged

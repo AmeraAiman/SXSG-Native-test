@@ -61,8 +61,9 @@ static void mock_wd_start(AWorkDuration *w, int64_t v) { (void)w; (void)v; }
 static void mock_wd_total(AWorkDuration *w, int64_t v) { (void)w; last_total = v; }
 static void mock_wd_cpu(AWorkDuration *w, int64_t v) { (void)w; last_cpu = v; }
 static void mock_wd_gpu(AWorkDuration *w, int64_t v) { (void)w; last_gpu = v; }
+static int inc_calls = 0;
 static int mock_increase(APerformanceHintSession *s, bool c, bool g, const char *n) {
-    (void)s; (void)c; (void)g; (void)n; return 0;
+    (void)s; (void)c; (void)g; (void)n; inc_calls++; return 0;
 }
 
 static struct {
@@ -103,87 +104,55 @@ static void step_temps(int soc, int bat, int64_t p) {
 }
 
 int main(void) {
-    unsetenv("DM_FPS_PIN"); unsetenv("DM_ADAPTIVE_FPS");
+    unsetenv("DM_FPS_PIN"); unsetenv("DM_THERMAL_PACE");
+    setenv("DM_ADAPTIVE_FPS", "0", 1);
+    atomic_store(&g_adapt, 0);
     mock_prog = 0; // Shadow
 
-    // 1. 60 FPS thermal progression must NEVER stay at tier 0 when SoC heats up
+    // 1. No artificial ADPF thermal tier inflation or frame-rate throttling at normal/hot temps when DM_THERMAL_PACE is unset
     int64_t p60 = 16666667ll;
+    int64_t p120 = 8333333ll;
     g_hint_target = p60;
     step_temps(65, 36, p60);
     assert(g_hint_target == p60);
-    step_temps(72, 36, p60);
-    assert(g_hint_target == p60 * 115 / 100); // tier 1
-    step_temps(78, 36, p60);
-    assert(g_hint_target == p60 * 135 / 100); // tier 2
-    step_temps(84, 36, p60);
-    assert(g_hint_target == p60 * 160 / 100); // tier 3
-
-    // Hysteresis holds tier 3 until below soc_hi - 6 (76 C)
-    step_temps(77, 36, p60);
-    assert(g_hint_target == p60 * 160 / 100);
-    step_temps(75, 36, p60);
-    assert(g_hint_target == p60 * 135 / 100); // drops to tier 2
-    step_temps(69, 36, p60);
-    assert(g_hint_target == p60 * 115 / 100); // drops to tier 1
-    step_temps(55, 35, p60);
-    assert(g_hint_target == p60);             // back to tier 0
-
-    // 2. 120 FPS thermal tiers (65 / 72 / 78 C) and cap at 16.67 ms at tier 3
-    int64_t p120 = 8333333ll;
-    g_hint_target = p120;
-    step_temps(67, 36, p120);
-    assert(g_hint_target == p120 * 125 / 100); // tier 1
-    step_temps(74, 36, p120);
-    assert(g_hint_target == p120 * 160 / 100); // tier 2
-    step_temps(80, 36, p120);
-    assert(g_hint_target == 16666667ll);       // tier 3
-    step_temps(50, 34, p120);
-    step_temps(50, 34, p120);
-    step_temps(50, 34, p120);
-    assert(g_hint_target == p120);             // back to tier 0
-
-    // 3. Battery-only fallback when SoC thermal zone is unavailable (-1000)
-    step_temps(-1000, 41, p60);
-    assert(g_hint_target > p60);               // bat >= 40 triggers tier 2
-    step_temps(-1000, 34, p60);
-    step_temps(-1000, 34, p60);
+    step_temps(85, 41, p60);
     assert(g_hint_target == p60);
+    g_hint_target = p120;
+    step_temps(88, 41, p120);
+    assert(g_hint_target == p120);
+    assert(dm_present_period_adapt((uint64_t)p120) == (uint64_t)p120);
 
-    // 4. GPU-bound fast-CPU clamp applies for both Shadow and Sonic
+    // 2. Sonic 60 FPS keeps 85% ADPF target headroom regardless of SoC temp
+    mock_prog = 1;
+    g_hint_target = p60;
+    step_temps(82, 41, p60);
+    assert(g_hint_target == p60 * 85 / 100);
+    mock_prog = 0;
+
+    // 3. GPU-bound fast-CPU cap trims only CPU work while keeping full target, and never starves at high SoC temps
     for (int prog = 0; prog <= 1; prog++) {
         mock_prog = prog;
-        g_soc_c = 55; g_bat_c = 35; g_temp_ts = mock_now;
+        g_soc_c = 84; g_bat_c = 41; g_temp_ts = mock_now;
         g_frame_gpu = 14000000ll; // > 80% of 16.67 ms
-        hint_report(9000000ll, 0, 0, mock_now, p60);
-        assert(last_cpu <= p60 * 65 / 100);
-        assert(last_total <= p60 * 85 / 100);
+        hint_report(15000000ll, 4000000ll, 0, mock_now, p60);
+        assert(last_cpu <= p60 * 80 / 100);
+        assert(last_total == 15000000ll);
+        assert(last_gpu == 14000000ll);
     }
 
-    // 5. hot_lo clamps GPU report too, and DM_THERMAL_PACE steps 120->60->40->30->120 FPS with hysteresis
-    g_soc_c = 70; g_bat_c = 35; g_temp_ts = mock_now;
-    g_frame_gpu = p60 * 2;
-    hint_report(p60, 0, 0, mock_now, p60);
-    assert(last_gpu <= p60 * 88 / 100);
-
-    setenv("DM_THERMAL_PACE", "1", 1);
-    setenv("DM_ADAPTIVE_FPS", "0", 1);
-    atomic_store(&g_adapt, 0);
-    step_temps(55, 35, p120);
-    step_temps(55, 35, p120);
-    step_temps(55, 35, p120);
-    assert(dm_present_period_adapt((uint64_t)p120) == (uint64_t)p120);
-    step_temps(78, 36, p120);
-    assert(dm_present_period_adapt((uint64_t)p120) == 16666667ull); // 60 fps
-    step_temps(84, 36, p120);
-    assert(dm_present_period_adapt((uint64_t)p120) == 25000000ull); // 40 fps
-    step_temps(89, 36, p120);
-    assert(dm_present_period_adapt((uint64_t)p120) == 33333333ull); // 30 fps
-    step_temps(80, 36, p120);
-    assert(dm_present_period_adapt((uint64_t)p120) == 25000000ull); // hysteresis 80 < 82 -> 40 fps
-    step_temps(75, 36, p120);
-    assert(dm_present_period_adapt((uint64_t)p120) == 16666667ull); // 75 < 77 -> 60 fps
-    step_temps(65, 35, p120);
-    assert(dm_present_period_adapt((uint64_t)p120) == (uint64_t)p120); // back to 120 fps
+    // 4. Loading-screen stalls (>2.5x frame period) must not trigger H.increase, while sustained heavy frames do
+    g_therm_status = 0; inc_calls = 0;
+    g_frame_gpu = 1000000ll;
+    for (int i = 0; i < 6; i++) {
+        mock_now += 2000000000ll;
+        hint_report(p60 * 4, 0, 0, mock_now, p60); // > 2.5x period -> loading hiccup ignored
+    }
+    assert(inc_calls == 0);
+    for (int i = 0; i < 5; i++) {
+        mock_now += 2000000000ll;
+        hint_report(p60 * 2, 0, 0, mock_now, p60); // sustained 2x frame load (<2.5x) -> triggers boost
+    }
+    assert(inc_calls >= 1);
     return 0;
 }
 '''
@@ -547,22 +516,16 @@ int main(void) {
     step_all(55, 35, -1, p120);
     assert(dm_present_period_adapt((uint64_t)p120) == (uint64_t)p120);
 
-    // 3. SELinux-blocked sysfs (soc=-1000, bat=-1000) with ADPF active uses AThermalStatus for tiers & clamps
+    // 3. With ADPF active and AThermalStatus elevated, ADPF target & GPU report are NOT artificially starved
     g_hint = (APerformanceHintSession *)1;
     g_hint_target = p60;
-    step_all(-1000, -1000, 1, p60); // LIGHT -> tier 1 (115%)
-    assert(g_hint_target == p60 * 115 / 100);
+    step_all(-1000, -1000, 1, p60);
+    assert(g_hint_target == p60);
     assert(g_therm_status == 1);
     g_frame_gpu = p60 * 2;
     hint_report(p60, 0, 0, mock_now, p60);
-    assert(last_gpu <= p60 * 88 / 100); // hot_lo triggered by AThermalStatus >= 1
-    step_all(-1000, -1000, 2, p60); // MODERATE -> tier 2 (135%)
-    assert(g_hint_target == p60 * 135 / 100);
-    step_all(-1000, -1000, 3, p60); // SEVERE -> tier 3 (160%)
-    assert(g_hint_target == p60 * 160 / 100);
-    step_all(-1000, -1000, 0, p60);
-    step_all(-1000, -1000, 0, p60);
-    step_all(-1000, -1000, 0, p60);
+    assert(last_gpu == p60 * 2);
+    step_all(-1000, -1000, 3, p60);
     assert(g_hint_target == p60);
     return 0;
 }
@@ -611,13 +574,16 @@ int main(void) {
 class TestOpt28SxsgDefaults(unittest.TestCase):
     def test_front_android_sxsg_defaults(self):
         src = FRONT_SRC.read_text(encoding='utf-8')
-        self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
+        self.assertIn('if (low_clock) setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
         self.assertIn('setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);', src)
         self.assertIn('setenv("DM_VK_SETSPLIT", "1", 0);', src)
         self.assertIn('setenv("DM_VK_CB_DRAWS", "0", 0);', src)
         self.assertIn('setenv("DM_GPU_TURBO", low_clock ? "auto" : "off", 0);', src)
-        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', src)
+        self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', src)
+        self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', src)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_AO", "1", 0);', src)
+        self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', src)
         self.assertIn('if (!strcmp(lt, "socd")) return 0;', src)
         self.assertIn('setenv("DM_SVC_SPIN", "0", 0);', src)
         self.assertIn('setenv("DM_SVC_SPIN_US", "0", 0);', src)
@@ -1041,10 +1007,15 @@ int main(void) {
         loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
         desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
 
-        self.assertIn('PCACHE_ABI=2', pcache_src)
+        self.assertIn('PCACHE_ABI=3', pcache_src)
         self.assertIn('void dm_perf_guest_thread(void)', perf_src)
         self.assertIn('dm_perf_guest_thread()', hle_src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', front_src)
+        pipe_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_pipelines.inc').read_text(encoding='utf-8')
+        xfb_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_xfb.inc').read_text(encoding='utf-8')
+        self.assertIn('dm_perf_guest_thread()', pipe_src)
+        self.assertIn('dm_perf_guest_thread()', xfb_src)
+        self.assertIn('cpuss', front_src)
 
         self.assertIn('MEMO_WAYS = 8', desc_src)
         self.assertIn('g_smemo[st][bk][w_i].h == h', desc_src)
@@ -1117,11 +1088,9 @@ int main(void) {
 
     struct { uint32_t off, stock, perf; } cases[] = {
         {0x16fa398u, 0x1a9f07e1u, 0x2a1f03e1u},
-        {0x1702c20u, 0x1a9f17e1u, 0x2a1f03e1u},
+        {0x16fc234u, 0x39400129u, 0x2a1f03e9u},
         {0x16f7ff8u, 0x1a9f07e1u, 0x2a1f03e1u},
-        {0x1701df0u, 0x1a9f07e1u, 0x2a1f03e1u},
         {0x16fe014u, 0x1a9f07e1u, 0x2a1f03e1u},
-        {0x1726e20u, 0x1a9f07e1u, 0x2a1f03e1u},
         {0x1738960u, 0x52800089u, 0x52800049u},
         {0x1738964u, 0x7100111fu, 0x7100091fu},
         {0x128f044u, 0xf2c08008u, 0xf2c04008u},

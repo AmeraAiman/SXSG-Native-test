@@ -1024,15 +1024,14 @@ void dm_game_quality_patch(int perf) {
             main->build_id[0] ? main->build_id : "unknown");
         return;
     }
-    game_code_word words[20] = {0};
+    game_code_word words[16] = {0};
     unsigned n = 0;
-    // 1. Optional post-processing RenderJobs: bypass cleanly via BaseJob::SetEnabled(false).
+    // 1. Safe side-chain RenderJobs (Bloom / DOF2 / RadialBlur): keep the main FXAA/CA/Vignette
+    //    buffer chain intact so Tonemap->CopyColor never reads a stale un-swapped surface.
     words[n++] = (game_code_word){main, 0x16fa398u, perf ? 0x2a1f03e1u : 0x1a9f07e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // BloomJob::UpdateEnable
-    words[n++] = (game_code_word){main, 0x1702c20u, perf ? 0x2a1f03e1u : 0x1a9f17e1u, {0x1a9f17e1u, 0x2a1f03e1u}}; // FXAAJob::UpdateEnable
+    words[n++] = (game_code_word){main, 0x16fc234u, perf ? 0x2a1f03e9u : 0x39400129u, {0x39400129u, 0x2a1f03e9u}}; // Tonemap FxBloomParameter->enable read
     words[n++] = (game_code_word){main, 0x16f7ff8u, perf ? 0x2a1f03e1u : 0x1a9f07e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // DOF2Job::UpdateEnable
-    words[n++] = (game_code_word){main, 0x1701df0u, perf ? 0x2a1f03e1u : 0x1a9f07e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // ChromaticAberrationJob::UpdateEnable
     words[n++] = (game_code_word){main, 0x16fe014u, perf ? 0x2a1f03e1u : 0x1a9f07e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // DirectionalRadialBlurJob::UpdateEnable
-    words[n++] = (game_code_word){main, 0x1726e20u, perf ? 0x2a1f03e1u : 0x1a9f07e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // VignetteJob::UpdateEnable
     // 2. Cap shadow map cascades from 4 to 2 (near + mid) in ShadowMapRenderJob::Execute.
     words[n++] = (game_code_word){main, 0x1738960u, perf ? 0x52800049u : 0x52800089u, {0x52800089u, 0x52800049u}}; // mov w9, #4 -> #2
     words[n++] = (game_code_word){main, 0x1738964u, perf ? 0x7100091fu : 0x7100111fu, {0x7100111fu, 0x7100091fu}}; // cmp w8, #4 -> #2
@@ -1048,7 +1047,7 @@ void dm_game_quality_patch(int perf) {
     words[n++] = (game_code_word){main, 0x166bc1cu, perf ? 0x52804008u : 0xb9400428u, {0xb9400428u, 0x52804008u}}; // FxRenderTargetSetting cb width compare
     words[n++] = (game_code_word){main, 0x166bc2cu, perf ? 0x52804008u : 0xb9400828u, {0xb9400828u, 0x52804008u}}; // FxRenderTargetSetting cb height compare
     if (!game_code_apply_words(words, n, perf)) return;
-    LOG("[quality] applied verified Shadow quality preset: %s (bloom/fxaa/dof/ca/radial/vignette=%s, shadows=%s)",
+    LOG("[quality] applied verified Shadow quality preset: %s (bloom/dof/radial=%s, shadows=%s)",
         perf ? "Performance" : "High", perf ? "off" : "stock", perf ? "512x512x2" : "1024x1024x4");
 }
 

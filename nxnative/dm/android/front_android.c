@@ -922,7 +922,7 @@ static int zone_is_soc(const char *t) {
 }
 static void *temp_watch(void *a) {
     JavaVM *vm = a; JNIEnv *E = NULL; pthread_setname_np(pthread_self(), "tempwatch");
-    char zones[64][64]; int nz = 0;
+    char zones[64][64], sub_zones[64][64]; int nz = 0, nsub = 0;
     for (int i = 0; i < 200 && nz < 64; i++) {   // the chip's zones the app can read
         char p[96], t[48] = {0}; snprintf(p, sizeof p, "/sys/class/thermal/thermal_zone%d/type", i); FILE *f = fopen(p, "r"); if (!f) { if (errno == ENOENT) break; continue; }
         if (!fgets(t, sizeof t, f)) t[0] = 0; fclose(f);
@@ -930,8 +930,12 @@ static void *temp_watch(void *a) {
         snprintf(p, sizeof p, "/sys/class/thermal/thermal_zone%d/mode", i); f = fopen(p, "r");
         if (f) { char m[16] = {0}; if (!fgets(m, sizeof m, f)) m[0] = 0; fclose(f); if (!strncmp(m, "disabled", 8)) continue; }   // a zone the kernel does not poll
         snprintf(p, sizeof p, "/sys/class/thermal/thermal_zone%d/temp", i); f = fopen(p, "r"); if (!f) continue; long v; int ok = fscanf(f, "%ld", &v) == 1; fclose(f);
-        if (ok) snprintf(zones[nz++], sizeof zones[0], "%s", p);
+        if (ok) {
+            snprintf(zones[nz++], sizeof zones[0], "%s", p);
+            if ((strstr(t, "cpuss") || strstr(t, "gpuss")) && nsub < 64) snprintf(sub_zones[nsub++], sizeof sub_zones[0], "%s", p);
+        }
     }
+    if (nsub > 0) { memcpy(zones, sub_zones, (size_t)nsub * sizeof zones[0]); nz = nsub; }
     typedef struct AThermalManager AThermalManager;
     AThermalManager *tm = NULL;
     void (*fn_rel)(AThermalManager *) = NULL;
@@ -1906,7 +1910,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         long max_mhz = sxsg_cpu_max_mhz();
         int low_clock = max_mhz > 0 && max_mhz < 2600;
         setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);
-        setenv("DM_VK_LRZ_TOUCH", "0", 0);
+        if (low_clock) setenv("DM_VK_LRZ_TOUCH", "0", 0);
         setenv("DM_VK_SETSPLIT", "1", 0);
         setenv("DM_VK_CB_DRAWS", "0", 0);
         setenv("DM_VK_FDZ", "0", 0);
@@ -1915,8 +1919,11 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_NVN_CPU_TEX2D_FIRST_USE", "1", 0);
         setenv("DM_GPU_TURBO", low_clock ? "auto" : "off", 0);
         setenv("DM_PIN_REPLAY", "perf", 0);
+        setenv("DM_PIN_GUEST", "perf", 0);
         setenv("DM_NVN_ASYNC", "1", 0);
-        setenv("DM_SXS_FAST_SSSS", "1", 0);
+        setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);
+        setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);
+        setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);
         setenv("DM_SXS_FAST_AO", "1", 0);
         setenv("DM_VK_SWAP_IMAGES", "3", 0);
         setenv("DM_VK_PQ_MAX", low_clock ? "2" : "1", 0);
@@ -1951,11 +1958,10 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
               setenv("DM_SVC_SPIN", low_clock ? "0" : "1", 0);
               setenv("DM_SVC_SPIN_US", low_clock ? "0" : "8", 0);
           } else {
-              // Shadow Generations: 30 worker threads — disable SVC busy-spin, map thread QoS by priority, and keep off 4+ GHz prime cores.
+              // Shadow Generations: 30 worker threads — disable SVC busy-spin and map thread QoS by priority.
               setenv("DM_SVC_SPIN", "0", 0);
               setenv("DM_SVC_SPIN_US", "0", 0);
               setenv("DM_QOS_MAP", "1", 0);
-              setenv("DM_PIN_GUEST", "perf", 0);
           }
           LOG("SXSG CPU max %ld MHz (%s): spin=%s/%s qos_map=%s pin_guest=%s lrz=%s cb_draws=%s pq_max=%s turbo=%s motion=%s shake=%s",
               max_mhz, low_clock ? "mid/low" : "flagship",
