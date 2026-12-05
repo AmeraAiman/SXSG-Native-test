@@ -595,7 +595,7 @@ class TestOpt28SxsgDefaults(unittest.TestCase):
         jni_src = (ROOT / 'nxnative/dm/android/nsp_extract_jni.c').read_text(encoding='utf-8')
         self.assertNotIn('DM_GPU_TURBO=0', jni_src)
         desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
-        self.assertIn('enum { MEMO_CB = 16, MEMO_REFS = 48, MEMO_BUCKETS = 64, MEMO_WAYS = 8 };', desc_src)
+        self.assertIn('enum { MEMO_CB = 16, MEMO_SB = 16, MEMO_REFS = 48, MEMO_BUCKETS = 64, MEMO_WAYS = 16 };', desc_src)
         core_src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
         self.assertIn('vk_sxs_tile_sg_pin', core_src)
         self.assertNotIn('0x06010800u', core_src)
@@ -1007,7 +1007,7 @@ int main(void) {
         loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
         desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
 
-        self.assertIn('PCACHE_ABI=5', pcache_src)
+        self.assertIn('PCACHE_ABI=6', pcache_src)
         self.assertIn('void dm_perf_guest_thread(void)', perf_src)
         self.assertIn('dm_perf_guest_thread()', hle_src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', front_src)
@@ -1017,7 +1017,7 @@ int main(void) {
         self.assertIn('dm_perf_guest_thread()', xfb_src)
         self.assertIn('cpuss', front_src)
 
-        self.assertIn('MEMO_WAYS = 8', desc_src)
+        self.assertIn('MEMO_WAYS = 16', desc_src)
         self.assertIn('g_smemo[st][bk][w_i].h == h', desc_src)
 
         self.assertIn('was[24]', loader_src)
@@ -1086,13 +1086,30 @@ int main(void) {
     m->size = 0x23f0000u;
     m->text_end = 0x23f0000u;
 
-    // 1. Shadow 3-tier presets (Low=0, Medium=1, High=2); Bloom (0x16fa398, 0x16fc234) must stay untouched.
+    // 1. Shadow 3-tier presets (Low=0, Medium=1, High=2); Bloom (0x16fa398, 0x16fc234) and ping-pong
+    //    jobs (0x1702c20, 0x1701df0, 0x1726e20) must stay untouched.
     struct { uint32_t off, low, med, high; } sh_cases[] = {
-        {0x17182acu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
+        {0x16d4cc8u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u},
+        {0x16d5b2cu, 0x2a1f03e8u, 0x2a1f03e8u, 0x39408108u},
+        {0x1706f8cu, 0x2a1f03e1u, 0x1a9f07e1u, 0x1a9f07e1u},
+        {0x1283338u, 0x2a1f03e1u, 0x1a9f07e1u, 0x1a9f07e1u},
         {0x16cde34u, 0x2a1f03e9u, 0x394892a9u, 0x394892a9u},
+        {0x16f2f84u, 0x2a1f03e8u, 0x394002a8u, 0x394002a8u},
+        {0x16f2fa0u, 0x2a1f03e8u, 0x394002a8u, 0x394002a8u},
+        {0x171a4d0u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002a8u},
+        {0x171a4e8u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002a8u},
+        {0x16ecc38u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002a8u},
+        {0x170dc78u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u},
+        {0x166d448u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
+        {0x1699810u, 0x2a1f03e9u, 0x2a1f03e9u, 0x39400109u},
+        {0x1699820u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u},
+        {0x1701348u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u},
+        {0x17182acu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
         {0x170a37cu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
         {0x16f7ff8u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
         {0x16fe014u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
+        {0x17389a4u, 0xb24002b5u, 0xb24006b5u, 0xb2400eb5u},
+        {0x1738998u, 0x92400135u, 0x92400535u, 0x92400d35u},
         {0x1738960u, 0x52800029u, 0x52800049u, 0x52800089u},
         {0x1738964u, 0x7100051fu, 0x7100091fu, 0x7100111fu},
         {0x128f044u, 0xf2c04008u, 0xf2c04008u, 0xf2c08008u},
@@ -1110,11 +1127,17 @@ int main(void) {
     for (size_t i = 0; i < nsh; i++) wr32(m, sh_cases[i].off, sh_cases[i].high);
     wr32(m, 0x16fa398u, 0x1a9f07e1u);
     wr32(m, 0x16fc234u, 0x39400129u);
+    wr32(m, 0x1702c20u, 0x1a9f07e1u);
+    wr32(m, 0x1701df0u, 0x1a9f07e1u);
+    wr32(m, 0x1726e20u, 0x1a9f07e1u);
 
     dm_game_quality_patch(0);
     for (size_t i = 0; i < nsh; i++) assert(rd32(m, sh_cases[i].off) == sh_cases[i].low);
     assert(rd32(m, 0x16fa398u) == 0x1a9f07e1u);
     assert(rd32(m, 0x16fc234u) == 0x39400129u);
+    assert(rd32(m, 0x1702c20u) == 0x1a9f07e1u);
+    assert(rd32(m, 0x1701df0u) == 0x1a9f07e1u);
+    assert(rd32(m, 0x1726e20u) == 0x1a9f07e1u);
 
     dm_game_quality_patch(1);
     for (size_t i = 0; i < nsh; i++) assert(rd32(m, sh_cases[i].off) == sh_cases[i].med);
@@ -1206,6 +1229,65 @@ class TestOpt37SsssGuardAndAdpf(unittest.TestCase):
         self.assertNotIn('g_frame_gpu <= target * 70 / 100', perf_src)
         self.assertIn('int hot_shadow = !sonic', perf_src)
         self.assertIn('therm_pace_on = e && atoi(e) != 0;', perf_src)
+
+
+class TestOpt39QualityAndDescriptorCache(unittest.TestCase):
+    def test_opt39_descriptor_cache_and_dynamic_ssbo(self):
+        core_src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
+        shader_src = SHADER_SRC.read_text(encoding='utf-8')
+        desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
+        pipe_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_pipelines.inc').read_text(encoding='utf-8')
+        walk_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_walker.inc').read_text(encoding='utf-8')
+
+        self.assertIn('[VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC] = 8192', core_src)
+        self.assertIn('[VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC] = 16384', core_src)
+        self.assertIn('P_DP_SETS = 16384, PDRV_SLOTS = 1024, PDRV_HT = 2048', core_src)
+        self.assertIn('uint32_t dp_used[10]', core_src)
+
+        self.assertIn('DM_VK_DYN_SSBO', shader_src)
+        self.assertIn('VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC', shader_src)
+
+        self.assertNotIn('&& !im->novl &&', desc_src)
+        self.assertIn('MEMO_SB = 16', desc_src)
+        self.assertIn('MEMO_WAYS = 16', desc_src)
+        self.assertIn('static void sbuf_desc(', desc_src)
+        self.assertIn('g_ssbo_slot_gen[st][reg]', desc_src)
+        self.assertIn('VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC', desc_src)
+        self.assertIn('g_ssbo_slot_gen[b->stage][b->index]++', walk_src)
+        self.assertIn('enum { PIPE_L1 = 256 };', pipe_src)
+
+    def test_opt39_real_binary_stock_words(self):
+        shadow_bin = ROOT / '.work/sxsg-input/01005EA01C0FC000_build/android/patched_v0/main.patched.bin'
+        sonic_bin = ROOT / '.work/sxsg-sonic-input/01005EA01C0FC001_build/android/patched_v0/main.patched.bin'
+        if not shadow_bin.exists() or not sonic_bin.exists():
+            self.skipTest('unpacked SXSG binaries not present in .work')
+
+        sh_data = shadow_bin.read_bytes()
+        sh_expected = {
+            0x16d4cc8: 0x39400108, 0x16d5b2c: 0x39408108,
+            0x1706f8c: 0x1a9f07e1, 0x1283338: 0x1a9f07e1,
+            0x16cde34: 0x394892a9, 0x16f2f84: 0x394002a8, 0x16f2fa0: 0x394002a8,
+            0x171a4d0: 0x394002a8, 0x171a4e8: 0x394002a8, 0x16ecc38: 0x394002a8,
+            0x170dc78: 0x39400108, 0x166d448: 0x1a9f07e1, 0x1699810: 0x39400109,
+            0x1699820: 0x39400108, 0x1701348: 0x39400108, 0x17182ac: 0x1a9f07e1,
+            0x170a37c: 0x1a9f07e1, 0x16f7ff8: 0x1a9f07e1, 0x16fe014: 0x1a9f07e1,
+            0x17389a4: 0xb2400eb5, 0x1738998: 0x92400d35,
+            0x1738960: 0x52800089, 0x1738964: 0x7100111f,
+            0x128f044: 0xf2c08008, 0x128f04c: 0x52808008,
+            0x0520740: 0x52808016, 0x0520748: 0xf2c08015,
+            0x0520684: 0xf9400268, 0x0520688: 0xb9400a69,
+            0x052068c: 0xb9001289, 0x0520690: 0xf9000688,
+            0x166bc1c: 0xb9400428, 0x166bc2c: 0xb9400828,
+        }
+        for off, want in sh_expected.items():
+            got = struct.unpack_from('<I', sh_data, off)[0]
+            self.assertEqual(got, want, f'Shadow +{off:#x}: {got:#x} != {want:#x}')
+
+        so_data = sonic_bin.read_bytes()
+        so_expected = {0x2282c30: 0xb95fc289, 0x228a8e4: 0x0d408180, 0x228b170: 0x3956818c}
+        for off, want in so_expected.items():
+            got = struct.unpack_from('<I', so_data, off)[0]
+            self.assertEqual(got, want, f'Sonic +{off:#x}: {got:#x} != {want:#x}')
 
 
 if __name__ == '__main__':

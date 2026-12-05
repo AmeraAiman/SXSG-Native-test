@@ -231,7 +231,9 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         }
         if (ii->imageView) {
             num = view_num(t, v);
-            if (im && !im->lin_mem && !im->novl && !im->pkg_sparse && !(im->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE)))
+            // Aliased RenderGraph targets stay valid across frames in persistent caches
+            // (alias_check is log-only and img_drop bumps g_view_drop_gen).
+            if (im && !im->lin_mem && !im->pkg_sparse && !(im->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE)))
                 pk = im->packaged ? 2 : 1;
             g_tvc[ck].epoch = g_set_epoch; g_tvc[ck].gen = gtex; g_tvc[ck].vdrop = vdrop; g_tvc[ck].dirty = dnow; g_tvc[ck].pkg_rel = prel;
             g_tvc[ck].tid = tid; g_tvc[ck].dim = b->dim; g_tvc[ck].arr = b->flags & 1; g_tvc[ck].v = ii->imageView; g_tvc[ck].im = im;
@@ -463,19 +465,51 @@ static void cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescrip
 // first build gave them: the fence it names is the same for the whole submission. Not for compute (its driver segment holds the dispatch size and its storage
 // buffers are marked written), nor for a shader that reads handles or addresses from uniform buffer memory (that memory changes under the same bindings).
 // DM_VK_X_NOSETMEMO=1 (live): always collected. DM_VK_X_SETVERIFY=1 (live): one hit in 64 is collected anyway and compared, [RED] on a difference
-enum { MEMO_CB = 16, MEMO_REFS = 48, MEMO_BUCKETS = 64, MEMO_WAYS = 8 };
+enum { MEMO_CB = 16, MEMO_SB = 16, MEMO_REFS = 48, MEMO_BUCKETS = 64, MEMO_WAYS = 16 };
 enum { REF_TEX_SLOT = 1, REF_SAMP_SLOT = 2, REF_IMG_SLOT = 3, REF_SBUF_SLOT = 4 };
+static uint64_t g_ssbo_slot_gen[6][16];
+// storage buffer / ubo-ptr descriptor (stage_set, set_memo_get)
+static void sbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, uint64_t a, uint64_t n, VkDescriptorBufferInfo *bi) {
+    static struct { uint32_t gen; vkpool_t *p; } sbuf_pc[4]; static unsigned sbuf_pi;
+    vkpool_t *p = NULL;
+    if (a) {
+        uint32_t pg = vk_pool_gen();
+        for (int k = 0; k < 4; k++) {
+            if (sbuf_pc[k].gen == pg && sbuf_pc[k].p && a >= sbuf_pc[k].p->lo && a < sbuf_pc[k].p->hi) {
+                p = sbuf_pc[k].p; break;
+            }
+        }
+        if (!p) {
+            p = vk_pool_of(a, 1);
+            if (p) { unsigned s_ = sbuf_pi++ & 3u; sbuf_pc[s_].gen = pg; sbuf_pc[s_].p = p; }
+        }
+    }
+    if (!p) { *bi = (VkDescriptorBufferInfo){vk_zero_buffer(), 0, 65536}; return; }
+    VkBuffer buf = p->buf; VkDeviceSize off = a - p->lo;
+    if (n && off + n > p->hi - p->lo && p->hi < p->end) {
+        vk_cross(1, a, n, p);
+        // The declared range crosses chunks; log the shader and the retained descriptor size.
+        if (g_cross[1] == 1) VKLOG("[RED] storage range truncated: stage %d shader %016llx binding %u requested %#llx bytes, retained %#llx", st,
+            (unsigned long long)s->key, (unsigned)b->binding, (unsigned long long)n,
+            (unsigned long long)(p->hi - p->lo - off));
+    }
+    if (!n || off + n > p->hi - p->lo) n = p->hi - p->lo - off;
+    // bound from the 256-byte boundary below it, the boundary the translator offsets every access from (shader_vk.py SB_ALIGN; a multiple of any device's minimum alignment)
+    const VkDeviceSize al = SB_ALIGN; if (V.props.limits.minStorageBufferOffsetAlignment > al) VKRED_ONCE(41, "storage buffer alignment %llu above %llu", (unsigned long long)V.props.limits.minStorageBufferOffsetAlignment, (unsigned long long)al);
+    *bi = (VkDescriptorBufferInfo){buf, p->boff + off - off % al, n + off % al};
+    if (st == 5 && b->kind != RK_UBO_PTR) { void vk_gpu_wrote(uint64_t a, uint64_t n); vk_gpu_wrote(a, n); }   // a dispatch's storage buffers: taken as written
+}
 typedef struct {
     vkshader_t *s;
     uint64_t epoch, pset_gen, vdrop, dirty, pkg_rel;
     uint64_t bind, ubo, ubd, tex, samp, ssbo_gen;
-    uint64_t h, um, im, cgen[MEMO_CB];
+    uint64_t h, um, im, cgen[MEMO_CB], sgen[MEMO_SB];
     uint64_t img_w0_mask, img_stor_mask;
     uint32_t pool, binst, dofs[96];
-    uint8_t persist, has_pkg, has_drv0, drv0_pos, ncb, nrefs, nimgs;
-    uint8_t ci[MEMO_CB], cpos[MEMO_CB];
+    uint8_t persist, has_pkg, has_drv0, drv0_pos, ncb, nsb, nrefs, nimgs;
+    uint8_t ci[MEMO_CB], cpos[MEMO_CB], si[MEMO_SB], spos[MEMO_SB];
     VkBuffer drv0_buf;
-    VkDescriptorBufferInfo cd[MEMO_CB];
+    VkDescriptorBufferInfo cd[MEMO_CB], sd[MEMO_SB];
     uint8_t rkind[MEMO_REFS]; uint16_t rslot[MEMO_REFS]; uint64_t rval[MEMO_REFS], rsseq[MEMO_REFS];
     vkimg_t *imgs[MEMO_REFS];
     VkDescriptorSet set;
@@ -498,7 +532,7 @@ extern uint64_t g_ubd_gen;
 static inline unsigned memo_bucket(const vkshader_t *s) { return (unsigned)((s->key ^ (s->key >> 17)) & (MEMO_BUCKETS - 1)); }
 static int set_memo_ok(vkshader_t *s) {
     if (!s->setmemo) {
-        int ok = 1, ncb = 0, nrefs = 0, nimgs = 0;
+        int ok = 1, ncb = 0, nsb = 0, nrefs = 0, nimgs = 0;
         for (int i = 0; i < s->nbind; i++) {
             const dmsv_bind *b = &s->b[i];
             int k = b->kind;
@@ -507,9 +541,9 @@ static int set_memo_ok(vkshader_t *s) {
             ok &= k_ok && b->samp != RS_UBO && i < 256;
             ncb += (k == RK_CBUF);
             if (k == RK_TEX || k == RK_IMG) { nrefs++; nimgs++; if (b->samp == RS_SLOT) nrefs++; }
-            else if (k == RK_SBUF) { nrefs++; }
+            else if (k == RK_SBUF) { if (s->dyn[i] == 2) nsb++; else nrefs++; }
         }
-        s->setmemo = (ok && ncb <= MEMO_CB && nrefs <= MEMO_REFS && nimgs <= MEMO_REFS) ? 1 : 2;
+        s->setmemo = (ok && ncb <= MEMO_CB && nsb <= MEMO_SB && nrefs <= MEMO_REFS && nimgs <= MEMO_REFS) ? 1 : 2;
     }
     return s->setmemo == 1;
 }
@@ -540,7 +574,22 @@ static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs, int *bk_out, int 
             drv_shared(st, 0, &sb, &so, 0, &dc);
             if (sb != m->drv0_buf || (m->persist && !dc)) continue;
             m->dofs[m->drv0_pos] = (uint32_t)so;
-            m->ssbo_gen = g_ssbo_gen[st]; m->binst = g_draw_binst;
+        }
+        if (m->nsb && (m->epoch != g_set_epoch || m->ssbo_gen != g_ssbo_gen[st])) {
+            int ok = 1, same_ep = (m->epoch == g_set_epoch);
+            for (int k = 0; k < m->nsb; k++) {
+                const dmsv_bind *sb = &s->b[m->si[k]];
+                int reg = sb->reg;
+                uint64_t sg = (reg >= 0 && reg < 16) ? g_ssbo_slot_gen[st][reg] : 0;
+                if (same_ep && m->sgen[k] == sg) continue;
+                uint64_t a = (reg >= 0 && reg < 16) ? S.ssbo[st][reg].addr : 0;
+                uint64_t n = (reg >= 0 && reg < 16) ? S.ssbo[st][reg].size : 0;
+                VkDescriptorBufferInfo d; sbuf_desc(st, s, sb, a, n, &d);
+                if (d.buffer != m->sd[k].buffer || d.range != m->sd[k].range || (m->spos[k] == 0xff && d.offset != m->sd[k].offset)) { ok = 0; break; }
+                if (m->spos[k] != 0xff) m->dofs[m->spos[k]] = (uint32_t)d.offset;
+                m->sgen[k] = sg;
+            }
+            if (!ok) continue;
         }
         int w0_bad = 0;
         for (int j = 0; j < m->nimgs; j++) {
@@ -596,7 +645,7 @@ static int set_memo_get(int st, vkshader_t *s, uint32_t *dofs, int *bk_out, int 
             if (!ok) continue;
             m->ubo = g_ubo_gen[st]; m->ubd = g_ubd_gen;
         }
-        m->epoch = g_set_epoch; m->bind = g_bind_gen[st];
+        m->epoch = g_set_epoch; m->bind = g_bind_gen[st]; m->ssbo_gen = g_ssbo_gen[st];
         if (m->persist) vk_persist_pool_mark_used();
         uint64_t f = mtl_last_fence() + 1;
         for (int j = 0; j < m->nimgs; j++) {
@@ -643,7 +692,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     g_tex_snap_on = 1;
     VkDescriptorSet set = VK_NULL_HANDLE; struct { uint32_t b, o; int i; } dp[96]; int nd = 0; uint64_t tb0 = tick();
     VkWriteDescriptorSet w[96]; VkDescriptorBufferInfo bi[96]; VkDescriptorImageInfo ii[96 * 4]; VkBufferView bv[128]; uint32_t nw = 0, nii = 0, nbv = 0;
-    int ncb = 0; uint8_t mci[MEMO_CB]; VkDescriptorBufferInfo mcd[MEMO_CB];   // the constant buffers, for the memo
+    int ncb = 0, nsb = 0; uint8_t mci[MEMO_CB], msi[MEMO_SB]; VkDescriptorBufferInfo mcd[MEMO_CB], msd[MEMO_SB];   // the dynamic/constant buffers, for the memo
     int persist_ok = g_persist_desc && g_pset_safe && st < 3 && !indirect_c0 && !g_tracing && !g_var_now && !g_x_nosetc && !g_x_nodrvc && g_td_off < 0;
     int has_pkg = 0, has_drv0 = 0, drv0_bi = -1, used_pdrv = 0, nrefs = 0, nimgs = 0; uint64_t img_w0_mask = 0, img_stor_mask = 0;
     VkBuffer drv0_buf = VK_NULL_HANDLE;
@@ -686,27 +735,12 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             uint64_t a = 0, n = 0;
             if (b->kind == RK_SBUF && b->reg >= 0 && b->reg < 16) {
                 a = S.ssbo[st][b->reg].addr; n = S.ssbo[st][b->reg].size;
-                if (nrefs < MEMO_REFS) { mrkind[nrefs] = REF_SBUF_SLOT; mrslot[nrefs] = (uint16_t)b->reg; mrval[nrefs] = a; mrsseq[nrefs++] = n; }
+                if (s->dyn[i] != 2 && nrefs < MEMO_REFS) { mrkind[nrefs] = REF_SBUF_SLOT; mrslot[nrefs] = (uint16_t)b->reg; mrval[nrefs] = a; mrsseq[nrefs++] = n; }
             }
             else if (b->kind == RK_UBO_PTR && b->reg >= 0 && b->reg < 16) { a = S.ubo[st][b->reg].addr; n = S.ubo[st][b->reg].size; persist_ok = 0; }
             else if (b->kind == RK_SBUF_UBO) { a = (uint64_t)ubo_word(st, b->reg, b->off) | (uint64_t)ubo_word(st, b->reg, b->off + 4) << 32; persist_ok = 0; }
-            vkpool_t *p = a ? vk_pool_of(a, 1) : NULL;
-            if (p) { buf = p->buf; off = a - p->lo;
-                if (n && off + n > p->hi - p->lo && p->hi < p->end) {
-                    vk_cross(1, a, n, p);
-                    // The declared range crosses chunks; log the shader and the
-                    // retained descriptor size. This does not prove that the
-                    // shader actually accesses the truncated portion.
-                    if (g_cross[1] == 1) VKLOG("[RED] storage range truncated: stage %d shader %016llx binding %u requested %#llx bytes, retained %#llx", st,
-                        (unsigned long long)s->key, (unsigned)b->binding, (unsigned long long)n,
-                        (unsigned long long)(p->hi - p->lo - off));
-                }
-                if (!n || off + n > p->hi - p->lo) n = p->hi - p->lo - off;
-                // bound from the 256-byte boundary below it, the boundary the translator offsets every access from (shader_vk.py SB_ALIGN; a multiple of any device's minimum alignment)
-                const VkDeviceSize al = SB_ALIGN; if (V.props.limits.minStorageBufferOffsetAlignment > al) VKRED_ONCE(41, "storage buffer alignment %llu above %llu", (unsigned long long)V.props.limits.minStorageBufferOffsetAlignment, (unsigned long long)al);
-                bi[nw] = (VkDescriptorBufferInfo){buf, p->boff + off - off % al, n + off % al};
-                if (st == 5 && b->kind != RK_UBO_PTR) { void vk_gpu_wrote(uint64_t a, uint64_t n); vk_gpu_wrote(a, n); }   // a dispatch's storage buffers: taken as written
-            } else bi[nw] = (VkDescriptorBufferInfo){vk_zero_buffer(), 0, 65536};
+            sbuf_desc(st, s, b, a, n, &bi[nw]);
+            if (b->kind == RK_SBUF && s->dyn[i] == 2 && nsb < MEMO_SB) { msi[nsb] = (uint8_t)i; msd[nsb++] = bi[nw]; }
             break; }
         case RK_TEX: case RK_TEX_UBO: case RK_TEX_C2A: {
             int cnt = b->count ? b->count : 32;
@@ -827,9 +861,10 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         }
         wr->pBufferInfo = &bi[nw]; wr->descriptorType = b->desc == RD_SSBO ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         if (s->dyn[i]) {   // the offset goes to the bind, so the set's content (and its reuse) does not depend on it
-            if (bi[nw].offset > UINT32_MAX) VKRED_ONCE(42, "dynamic uniform buffer offset past 4 GB");
+            if (bi[nw].offset > UINT32_MAX) VKRED_ONCE(42, "dynamic %s buffer offset past 4 GB", s->dyn[i] == 2 ? "storage" : "uniform");
             int j = nd++; while (j > 0 && dp[j - 1].b > b->binding) { dp[j] = dp[j - 1]; j--; }
-            dp[j].b = b->binding; dp[j].o = (uint32_t)bi[nw].offset; dp[j].i = i; bi[nw].offset = 0; wr->descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            dp[j].b = b->binding; dp[j].o = (uint32_t)bi[nw].offset; dp[j].i = i; bi[nw].offset = 0;
+            wr->descriptorType = s->dyn[i] == 2 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
         }
         nw++;
     }
@@ -922,12 +957,18 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
             memcpy(m->rsseq, mrsseq, sizeof *mrsseq * (size_t)nrefs);
         }
         if (nimgs) memcpy(m->imgs, mimgs, sizeof *mimgs * (size_t)nimgs);
-        memcpy(m->dofs, dofs, sizeof *dofs * (size_t)s->ndyn); m->ncb = (uint8_t)ncb;
+        memcpy(m->dofs, dofs, sizeof *dofs * (size_t)s->ndyn); m->ncb = (uint8_t)ncb; m->nsb = (uint8_t)nsb;
         if (ncb) { memcpy(m->ci, mci, (size_t)ncb); memcpy(m->cd, mcd, sizeof *mcd * (size_t)ncb); }
         for (int c = 0; c < ncb; c++) {
             int reg = s->b[mci[c]].reg;
             m->cgen[c] = (reg >= 0 && reg < 16) ? g_ubo_slot_gen[st][reg] : 0;
             m->cpos[c] = 0xff; for (int j = 0; j < nd; j++) if (dp[j].i == mci[c]) m->cpos[c] = (uint8_t)j;
+        }
+        if (nsb) { memcpy(m->si, msi, (size_t)nsb); memcpy(m->sd, msd, sizeof *msd * (size_t)nsb); }
+        for (int k = 0; k < nsb; k++) {
+            int reg = s->b[msi[k]].reg;
+            m->sgen[k] = (reg >= 0 && reg < 16) ? g_ssbo_slot_gen[st][reg] : 0;
+            m->spos[k] = 0xff; for (int j = 0; j < nd; j++) if (dp[j].i == msi[k]) m->spos[k] = (uint8_t)j;
         } }
     return set;
 }

@@ -1181,7 +1181,7 @@ struct vksub {
     int ncq;          // timestamp counter queries used in this submission (g_cq)
     scratch_blk *blk; int nblk, capblk;
     VkDescriptorPool *dp; int ndp, capdp, dp_cur;
-    uint32_t dp_used[9], dp_sets; int dp_counted; int no_ts;   // what pool dp_cur has given out (vk_alloc_set)
+    uint32_t dp_used[10], dp_sets; int dp_counted; int no_ts;   // what pool dp_cur has given out (vk_alloc_set)
     dfree_t *df; int ndf, capdf;
     post_op *post; int npost, cappost;
     struct { uint64_t lo, hi; } gw[64]; int ngw, readback_ranges;   // GPU writes into pool memory in this submission (sub_gpu_wrote), for pools_copy_back: nearby ones merged, and once full each joins the nearest
@@ -1482,20 +1482,21 @@ void vk_defer_free_bview(VkBufferView v) { df_add(3, (void *)v, NULL); }
 // allocation past a pool's sizes: it succeeds and the submission then fails as a whole at vkEndCommandBuffer (VK_ERROR_OUT_OF_HOST_MEMORY; NEO's
 // handheld frames with 32-slot texture arrays crossed the old 8192 combined-sampler limit at about the 712th draw)
 enum { DP_SETS = 4096 };
-static const uint32_t DP_CAP[9] = {[VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC] = 16384, [VK_DESCRIPTOR_TYPE_SAMPLER] = 1024, [VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER] = 65536, [VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE] = 1024,
+static const uint32_t DP_CAP[10] = {[VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC] = 16384, [VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC] = 8192,
+    [VK_DESCRIPTOR_TYPE_SAMPLER] = 1024, [VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER] = 65536, [VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE] = 1024,
     [VK_DESCRIPTOR_TYPE_STORAGE_IMAGE] = 2048, [VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER] = 4096, [VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER] = 2048,
     [VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER] = 32768, [VK_DESCRIPTOR_TYPE_STORAGE_BUFFER] = 4096};
 static nvn_hmap g_dsl_need = {.klen = sizeof(VkDescriptorSetLayout)}; static pthread_mutex_t g_dsl_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t g_dsl_gen = 1;
 void vk_dsl_register(VkDescriptorSetLayout l, const VkDescriptorSetLayoutBinding *b, uint32_t n) {   // what one set of this layout takes, by type
-    uint32_t *need = calloc(9, sizeof *need);
-    for (uint32_t i = 0; i < n; i++) if ((uint32_t)b[i].descriptorType < 9) need[b[i].descriptorType] += b[i].descriptorCount;
+    uint32_t *need = calloc(10, sizeof *need);
+    for (uint32_t i = 0; i < n; i++) if ((uint32_t)b[i].descriptorType < 10) need[b[i].descriptorType] += b[i].descriptorCount;
     pthread_mutex_lock(&g_dsl_mu); uint32_t *old = nvn_hm_put(&g_dsl_need, &l, need); pthread_mutex_unlock(&g_dsl_mu);
     __atomic_fetch_add(&g_dsl_gen, 1, __ATOMIC_RELEASE);
     free(old);   // (a non-dispatchable handle may be the same value for two identical layouts: the counts are the same, the older array goes)
 }
 static const uint32_t *dsl_need_lookup(VkDescriptorSetLayout l) {
-    static struct { uint64_t gen; VkDescriptorSetLayout l; uint32_t need[9]; uint8_t has; } dcache[256];
+    static struct { uint64_t gen; VkDescriptorSetLayout l; uint32_t need[10]; uint8_t has; } dcache[256];
     unsigned dk = (unsigned)((((uintptr_t)l >> 4) ^ ((uintptr_t)l >> 12)) & 255u);
     uint64_t dg = __atomic_load_n(&g_dsl_gen, __ATOMIC_ACQUIRE);
     if (dcache[dk].gen == dg && dcache[dk].l == l) return dcache[dk].has ? dcache[dk].need : NULL;
@@ -1505,9 +1506,9 @@ static const uint32_t *dsl_need_lookup(VkDescriptorSetLayout l) {
     dcache[dk].gen = dg;
     return need;
 }
-static VkDescriptorPool create_descriptor_pool(uint32_t max_sets, const uint32_t cap[9]) {
-    VkDescriptorPoolSize sz[9]; uint32_t nz = 0;
-    for (int t = 0; t < 9; t++) if (cap[t]) sz[nz++] = (VkDescriptorPoolSize){(VkDescriptorType)t, cap[t]};
+static VkDescriptorPool create_descriptor_pool(uint32_t max_sets, const uint32_t cap[10]) {
+    VkDescriptorPoolSize sz[10]; uint32_t nz = 0;
+    for (int t = 0; t < 10; t++) if (cap[t]) sz[nz++] = (VkDescriptorPoolSize){(VkDescriptorType)t, cap[t]};
     VkDescriptorPoolCreateInfo pi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, max_sets, nz, sz};
     VkDescriptorPool p; VKCHK(vkCreateDescriptorPool(V.dev, &pi, NULL, &p));
     return p;
@@ -1522,17 +1523,17 @@ VkDescriptorSet vk_alloc_set(VkDescriptorSetLayout l) {
         }
         if (s->dp_cur != s->dp_counted) { memset(s->dp_used, 0, sizeof s->dp_used); s->dp_sets = 0; s->dp_counted = s->dp_cur; }
         int fits = s->dp_sets < DP_SETS;
-        if (need) for (int t = 0; t < 9 && fits; t++) if (need[t] && s->dp_used[t] + need[t] > DP_CAP[t]) fits = 0;
+        if (need) for (int t = 0; t < 10 && fits; t++) if (need[t] && s->dp_used[t] + need[t] > DP_CAP[t]) fits = 0;
         if (!fits) { s->dp_cur++; continue; }
         VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, s->dp[s->dp_cur], 1, &l};
         VkDescriptorSet set; VkResult r = vkAllocateDescriptorSets(V.dev, &ai, &set);
-        if (r == VK_SUCCESS) { s->dp_sets++; if (need) for (int t = 0; t < 9; t++) s->dp_used[t] += need[t]; return set; }
+        if (r == VK_SUCCESS) { s->dp_sets++; if (need) for (int t = 0; t < 10; t++) s->dp_used[t] += need[t]; return set; }
         if (r != VK_ERROR_OUT_OF_POOL_MEMORY && r != VK_ERROR_FRAGMENTED_POOL) die("[vk] vkAllocateDescriptorSets: %d", r);
         s->dp_cur++;
     }
 }
-enum { N_PPOOL = 4, P_DP_SETS = 8192, PDRV_SLOTS = 256, PDRV_HT = 512, PDRV_MAX_BYTES = 0x648 };
-static const uint32_t P_DP_CAP[9] = {
+enum { N_PPOOL = 4, P_DP_SETS = 16384, PDRV_SLOTS = 1024, PDRV_HT = 2048, PDRV_MAX_BYTES = 0x648 };
+static const uint32_t P_DP_CAP[10] = {
     [VK_DESCRIPTOR_TYPE_SAMPLER] = 2048,
     [VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER] = 65536,
     [VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE] = 2048,
@@ -1542,9 +1543,10 @@ static const uint32_t P_DP_CAP[9] = {
     [VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER] = 32768,
     [VK_DESCRIPTOR_TYPE_STORAGE_BUFFER] = 8192,
     [VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC] = 16384,
+    [VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC] = 16384,
 };
 static struct {
-    VkDescriptorPool pool; uint32_t used[9], sets; uint64_t last_fence;
+    VkDescriptorPool pool; uint32_t used[10], sets; uint64_t last_fence;
     VkBuffer pdrv_buf; VkDeviceMemory pdrv_mem; uint8_t *pdrv_map; uint8_t *pdrv_cpu;
     uint64_t pdrv_h[PDRV_SLOTS]; int16_t pdrv_ht[PDRV_HT]; uint32_t pdrv_n; int pdrv_bad;
 } g_pp[N_PPOOL];
@@ -1623,13 +1625,13 @@ VkDescriptorSet vk_alloc_persist_set(VkDescriptorSetLayout l) {
     for (int attempt = 0; attempt < 2; attempt++) {
         if (!g_pp[g_pp_cur].pool) g_pp[g_pp_cur].pool = create_descriptor_pool(P_DP_SETS, P_DP_CAP);
         int fits = g_pp[g_pp_cur].sets < P_DP_SETS;
-        if (need) for (int t = 0; t < 9 && fits; t++) if (need[t] && g_pp[g_pp_cur].used[t] + need[t] > P_DP_CAP[t]) fits = 0;
+        if (need) for (int t = 0; t < 10 && fits; t++) if (need[t] && g_pp[g_pp_cur].used[t] + need[t] > P_DP_CAP[t]) fits = 0;
         if (fits) {
             VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL, g_pp[g_pp_cur].pool, 1, &l};
             VkDescriptorSet set; VkResult r = vkAllocateDescriptorSets(V.dev, &ai, &set);
             if (r == VK_SUCCESS) {
                 g_pp[g_pp_cur].sets++;
-                if (need) for (int t = 0; t < 9; t++) g_pp[g_pp_cur].used[t] += need[t];
+                if (need) for (int t = 0; t < 10; t++) g_pp[g_pp_cur].used[t] += need[t];
                 vk_persist_pool_mark_used();
                 return set;
             }

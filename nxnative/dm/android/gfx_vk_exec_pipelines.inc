@@ -98,7 +98,7 @@ static void pipe_map_put(const pkey *k, uint64_t h, void *v) {
 static VkPipeline build_pipeline(const pkey *k, VkPipelineLayout layout, vkshader_t *const stg[3]);
 static void pipe_record(const pkey *k);
 // 64-entry direct-mapped replay-thread L1 pipeline cache (pipelines are never destroyed): avoids g_pipe_mu lock and 992-byte hash lookup across alternating passes
-enum { PIPE_L1 = 64 };
+enum { PIPE_L1 = 256 };
 static struct { uint64_t h; pkey k; VkPipeline p; } g_pipe_l1[PIPE_L1];
 // Pipelines built in the background. A pipeline met for the first time costs the driver's compile on the replay thread, 20-35 ms each on Adreno 830 (no pipeline
 // libraries there): in Super Mario Odyssey the first cap throw at a breakable object, the first swim, made 2-7 new pipelines a frame (175 ms frames, seen as 40, 30
