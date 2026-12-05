@@ -64,7 +64,7 @@ DM_MEMSTAT_DUMP	int		debug,ios	?	memstat.m
 DM_MEM_CAP_GB	str		debug	?	hle_nvn.c	
 DM_MENU_BUTTON	bool	1	porter	start	front_android.c	0 = no menu button on the on-screen gamepad (porter --no-menu-button)
 DM_METAL_HUD	str		debug,ios	?	front_mac.m front_ios.m main.m	Apple's HUD over the game: frame rate, frame and GPU time, memory
-DM_MOTION	bool		debug	start	front_android.c	the device's gyroscope no longer moves player 1's six-axis sensor (`dm_motion_set`, `host/hle_hid.c`; aiming by motion, as Tears of the Kingdom's bow): accelerometer-only shaking still generates the fixed side-to-side motion. On by default when the device has a gyroscope; automatic shaking still ove
+DM_MOTION	bool		profile	start	front_android.c	the device's gyroscope no longer moves player 1's six-axis sensor (`dm_motion_set`, `host/hle_hid.c`; aiming by motion, as Tears of the Kingdom's bow): accelerometer-only shaking still generates the fixed side-to-side motion. On by default when the device has a gyroscope; automatic shaking still ove
 DM_MOTION_LOG	bool		debug	start	front_android.c	logs the mapped motion once a second (`front end: motion (rotation …) acc … G, gyro … rev/s`): lying flat face up reads acc ≈ (0, 0, −1); lying flat, raising the top edge reads gyro x positive and turning left gyro z positive. Each change of the display's rotation logs `front end: display rotation …
 DM_MOTION_RAW	float		debug	start	front_android.c	opt in to preserving measured acceleration and angular velocity during strong phone flicks instead of the automatic `DM_BTN_SHAKE` waveform. Off by default; no profile enables it until Android hand/directional throws and aiming are qualified. Requires an active gyroscope; no gyro or `DM_MOTION=0` ke
 DM_MOVIE	str		debug	?	main.c	
@@ -204,7 +204,7 @@ DM_RUMBLE_LOG	str		debug	?	hle_hid.c	Count input values before deduplicating mot
 DM_SAVE	str		app	?	saves_android.c nvn_mtl.m hle_fs.c	the save folder (the Android front end sets it)
 DM_SCREEN_MATCH	str		debug,ios	?	front_mac.m	
 DM_SF_TRACE	str		debug	?	hle_sf.c	
-DM_SHAKE_G	float		debug	start	front_android.c DmGamepad.m	how hard (in G beyond gravity, 1.5 by default) the device must be shaken for the controller's six-axis sensor to be shaken (`DM_BTN_SHAKE`, `host/hle_hid.c`; Super Mario Odyssey's cap throw). Each detected shake logs `front end: device shaken (peak … G)`; `ctl.txt` `Shake~0.4` shakes it without the 
+DM_SHAKE_G	float		profile	start	front_android.c DmGamepad.m	how hard (in G beyond gravity, 1.5 by default) the device must be shaken for the controller's six-axis sensor to be shaken (`DM_BTN_SHAKE`, `host/hle_hid.c`; Super Mario Odyssey's cap throw). Each detected shake logs `front end: device shaken (peak … G)`; `ctl.txt` `Shake~0.4` shakes it without the 
 DM_SHARED_FONT	str		porter	?	hle_sdk16.c	the standard shared font the player chose (porter --shared-font)
 DM_SHARED_FONT_EXT	str		porter	?		the Nintendo extension shared font the porter made (nintendo_ext.ttf)
 DM_SHOW_FPS	int		debug,ios	?	front_ios.m	
@@ -248,6 +248,7 @@ DM_VK_CAPTURE	str		debug,ios	?	hle_vk.m
 DM_VK_CAS	bool	1	profile	live	gfx_vk_present.c	AMD FidelityFX CAS 1.0 single-pass upscaling and sharpening merged with overlay on present (0 = legacy blit)
 DM_VK_CAS_SHARP	float	0.35	profile	live	gfx_vk_present.c	CAS sharpening strength when upscaling (0.0..1.0, default 0.35)
 DM_VK_CB_DRAWS	int	128	profile	live	gfx_vk_exec.c	split the frame into command buffers every N draws (128), only before passes with a new depth image; `0` = never
+DM_VK_COMPUTE_WARM_ALL	bool	0	debug	start	gfx_vk_exec.c	warm every bundle compute shader instead of recorded dispatches
 DM_VK_COMPUTE_WARM_MAX	int		debug	?	gfx_vk_exec.c	
 DM_VK_CPU_READY	bool		debug	?	gfx_vk_exec.c	
 DM_VK_CRUMBS	bool		debug	start	gfx_vk_exec.c	for a device lost (GPU hang): each pass end and dispatch writes its number into host-visible memory after a full barrier; when the device is lost the log names the last work the GPU finished and the passes after it, with their shaders. Slows the GPU

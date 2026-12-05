@@ -422,25 +422,36 @@ static VkPipeline compute_build(vkshader_t *cs, uint64_t um, uint64_t im) {   //
     if (r) { LOG("[RED] [vk] compute pipeline failed: %016llx", (unsigned long long)cs->key); p = (VkPipeline)1; }
     return p;
 }
-// Compute pipelines made ahead. One depends only on its shader (and integer-texel variants, rare), and building one costs Adreno 45-105 ms: Super Mario Odyssey's
-// particle emitters run on compute shaders (EffectPtcl), and the first cap throw at a breakable object built one on the replay thread (a 65 ms frame), the first scenes
-// several. A game has few (Odyssey 41), so at the first submission a background thread builds every compute shader in the bundle with no integer-texel variant (up to a cap, below)
+// Compute pipelines made ahead. One depends only on its shader (and integer-texel variants, rare), and building one costs Adreno 45-105 ms.
+// Recorded compute pipelines (DM_ROOT/vk_cpipes[_pN].bin) warm only the shaders the game actually dispatches instead of compiling every unused shader in the bundle;
+// on first launch (no recording yet) or with DM_VK_COMPUTE_WARM_ALL=1, bundle shaders are warmed up to DM_VK_COMPUTE_WARM_MAX at background priority with thermal pauses.
+#define CPIPE_MAGIC 0x31505043u   // "CPP1"
+static uint64_t (*g_cpw)[3]; static size_t g_cpw_n;
+static void cpipe_record_init(FILE *f, const uint64_t (*rows)[3], size_t n);
 static void *compute_warm(void *arg) {
-    (void)arg; pthread_setname_np(pthread_self(), "vk compute warm"); setpriority(PRIO_PROCESS, 0, 10);
-    int vk_shader_keys(uint32_t stage, uint64_t *out, int max); static uint64_t keys[4096]; int n = vk_shader_keys(5, keys, 4096), made = 0, raced = 0, failed = 0; uint64_t t0 = tick();
-    // A bundle with many compute shaders is left to the replay: Monster Hunter Rise's (4096 or more) held ~550 MB more from the title on, and a Retroid Pocket 5
-    // (Adreno 650, 8 GB) ran out of GPU memory loading the first area (vkAllocateMemory -2 at a 4 MB pool). DM_VK_COMPUTE_WARM_MAX (start-up, default 256): the most made ahead
-    { const char *e = getenv("DM_VK_COMPUTE_WARM_MAX"); int cap = e ? atoi(e) : 256;
-      if (n > cap) { VKLOG("compute pipelines made ahead: none, the bundle has %d%s compute shaders (more than %d, DM_VK_COMPUTE_WARM_MAX)", n, n == 4096 ? " or more" : "", cap); return NULL; } }
+    (void)arg; pthread_setname_np(pthread_self(), "vk compute warm"); setpriority(PRIO_PROCESS, 0, 15);
+    const char *warm_all_e = getenv("DM_VK_COMPUTE_WARM_ALL");
+    int use_rec = !(warm_all_e && atoi(warm_all_e) > 0) && g_cpw_n > 0;
+    static uint64_t keys[4096]; int n = 0;
+    if (use_rec) {
+        n = (int)g_cpw_n;
+    } else {
+        int vk_shader_keys(uint32_t stage, uint64_t *out, int max); n = vk_shader_keys(5, keys, 4096);
+        // A bundle with many compute shaders is left to the replay: Monster Hunter Rise's (4096 or more) held ~550 MB more from the title on, and a Retroid Pocket 5
+        // (Adreno 650, 8 GB) ran out of GPU memory loading the first area (vkAllocateMemory -2 at a 4 MB pool). DM_VK_COMPUTE_WARM_MAX (start-up, default 256): the most made ahead
+        const char *e = getenv("DM_VK_COMPUTE_WARM_MAX"); int cap = e ? atoi(e) : 256;
+        if (n > cap) { VKLOG("compute pipelines made ahead: none, the bundle has %d%s compute shaders (more than %d, DM_VK_COMPUTE_WARM_MAX)", n, n == 4096 ? " or more" : "", cap); return NULL; }
+    }
+    int made = 0, raced = 0, failed = 0; uint64_t t0 = tick();
     for (int i = 0; i < n; i++) {
-        uint64_t ck[3] = {keys[i], 0, 0};
+        uint64_t ck[3] = { use_rec ? g_cpw[i][0] : keys[i], use_rec ? g_cpw[i][1] : 0, use_rec ? g_cpw[i][2] : 0 };
         pthread_mutex_lock(&g_cpipe_mu); int have = nvn_hm_get(&g_cpipes, ck) != NULL; pthread_mutex_unlock(&g_cpipe_mu);
-        vkshader_t *cs = have ? NULL : vk_shader(keys[i], 5); if (!cs) continue;
+        vkshader_t *cs = have ? NULL : vk_shader_quiet(ck[0], 5); if (!cs) continue;
         // Shader loading/decompression can take long enough for a foreground
         // dispatch to finish this same pipeline. Check again before compiling.
         pthread_mutex_lock(&g_cpipe_mu); have = nvn_hm_get(&g_cpipes, ck) != NULL; pthread_mutex_unlock(&g_cpipe_mu);
         if (have) continue;
-        VkPipeline p = compute_build(cs, 0, 0); made++;
+        VkPipeline p = compute_build(cs, ck[1], ck[2]); made++;
         pthread_mutex_lock(&g_cpipe_mu);
         VkPipeline had = nvn_hm_get(&g_cpipes, ck);
         // Prewarming is speculative: a failed background build must not
@@ -449,13 +460,64 @@ static void *compute_warm(void *arg) {
         else if (!had || had == (VkPipeline)1) nvn_hm_put(&g_cpipes, ck, p);
         else { raced++; vkDestroyPipeline(V.dev, p, NULL); }
         pthread_mutex_unlock(&g_cpipe_mu);
+        if ((made & 3) == 0 && (dm_android_temps || dm_android_thermal_status)) {
+            int soc = -1000, bat = -1000, ts = dm_android_thermal_status ? dm_android_thermal_status() : -1;
+            if (dm_android_temps) dm_android_temps(&soc, &bat);
+            if (soc >= 78 || bat >= 41 || ts >= 3) { struct timespec sl = {0, 40000000}; nanosleep(&sl, NULL); }
+            else if (soc >= 70 || bat >= 39 || ts >= 2) { struct timespec sl = {0, 12000000}; nanosleep(&sl, NULL); }
+        }
     }
-    VKLOG("compute pipelines made ahead: %d of %d compute shaders in %.0f ms; %d duplicate builds, %d failed", made, n, (tick() - t0) / 1e6, raced, failed);
+    VKLOG("compute pipelines made ahead (%s): %d of %d compute shaders in %.0f ms; %d duplicate builds, %d failed", use_rec ? "recorded" : "bundle", made, n, (tick() - t0) / 1e6, raced, failed);
     return NULL;
 }
 static void compute_warm_start(void) {
+    int dm_program_index(void);
+    const char *root = getenv("DM_ROOT");
+    if (root) {
+        int pi = dm_program_index(); char path[1024];
+        if (pi > 0) snprintf(path, sizeof path, "%s/vk_cpipes_p%d.bin", root, pi);
+        else snprintf(path, sizeof path, "%s/vk_cpipes.bin", root);
+        uint32_t hdr[2] = {CPIPE_MAGIC, (uint32_t)sizeof(g_cpw[0])}, fh[2] = {0};
+        FILE *f = fopen(path, "rb");
+        if (f && fread(fh, sizeof fh, 1, f) == 1 && fh[0] == hdr[0] && fh[1] == hdr[1]) {
+            fseek(f, 0, SEEK_END); long n = (ftell(f) - (long)sizeof fh) / (long)sizeof(g_cpw[0]); fseek(f, sizeof fh, SEEK_SET);
+            if (n > 0) { if (n > 4096) n = 4096; g_cpw = malloc((size_t)n * sizeof(g_cpw[0])); if (g_cpw) g_cpw_n = fread(g_cpw, sizeof(g_cpw[0]), (size_t)n, f); }
+        }
+        if (f) fclose(f);
+        FILE *rec = fopen(path, "wb");
+        if (rec) { fwrite(hdr, sizeof hdr, 1, rec); if (g_cpw_n) fwrite(g_cpw, sizeof(g_cpw[0]), g_cpw_n, rec); fflush(rec); }
+        const char *alt_e = getenv("DM_VK_SPV_ALT");
+        if (rec && alt_e && atoi(alt_e)) { fclose(rec); rec = NULL; }
+        cpipe_record_init(rec, g_cpw, g_cpw_n);
+    }
     if (getenv("DM_VK_NOPREWARM")) return;
     pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED); pthread_create(&t, &a, compute_warm, NULL); pthread_attr_destroy(&a);
+}
+static nvn_hmap g_cpipe_rec_seen = {.klen = 24};
+static FILE *g_cprec;
+enum { CPREC_Q = 64 };
+static struct { uint64_t k[3]; } g_cprecq[CPREC_Q]; static int g_cprecq_n, g_cprecw_on;
+static pthread_mutex_t g_cprecq_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_cprecq_cv = PTHREAD_COND_INITIALIZER;
+static void *cpipe_record_thread(void *arg) {
+    (void)arg; pthread_setname_np(pthread_self(), "vk cpipe record"); static uint64_t b[CPREC_Q][3];
+    for (;;) {
+        pthread_mutex_lock(&g_cprecq_mu); while (!g_cprecq_n) pthread_cond_wait(&g_cprecq_cv, &g_cprecq_mu);
+        int n = g_cprecq_n; for (int i = 0; i < n; i++) memcpy(b[i], g_cprecq[i].k, sizeof b[i]); g_cprecq_n = 0; pthread_mutex_unlock(&g_cprecq_mu);
+        fwrite(b, sizeof b[0], (size_t)n, g_cprec); fflush(g_cprec);
+    }
+    return NULL;
+}
+static void cpipe_record_init(FILE *f, const uint64_t (*rows)[3], size_t n) {
+    g_cprec = f;
+    for (size_t i = 0; i < n; i++)
+        if (!nvn_hm_get(&g_cpipe_rec_seen, rows[i]) && g_cpipe_rec_seen.n < 4096) nvn_hm_put(&g_cpipe_rec_seen, rows[i], (void *)1);
+}
+static void cpipe_record(const uint64_t ck[3]) {
+    if (!g_cprec) return;
+    pthread_mutex_lock(&g_cprecq_mu);
+    if (!g_cprecw_on) { g_cprecw_on = 1; pthread_t t; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED); pthread_create(&t, &a, cpipe_record_thread, NULL); pthread_attr_destroy(&a); }
+    if (g_cprecq_n < CPREC_Q) memcpy(g_cprecq[g_cprecq_n++].k, ck, 24);
+    pthread_cond_signal(&g_cprecq_cv); pthread_mutex_unlock(&g_cprecq_mu);
 }
 // Validate all three indirect argument words before recording any copy. A pool can have several VkBuffers (chunks), and a slab's
 // buffer begins at boff. CPU memory is not a source: a preceding GPU command may generate these counts during this submission.
@@ -485,7 +547,6 @@ static void dispatch(const p_dispatch *d) {
     g_vkst.dispatches++;
     vk_end_pass_land();
     VkCommandBuffer cb = vk_cmd();
-    VkDescriptorSetLayout dsl[5] = {cs->dsl}; VkPipelineLayout layout = vk_pipeline_layout(dsl, 1);
     // the group counts before the descriptors: the driver segment stage_set builds carries them at c0 + 0x200 (drv_segment), as nvn_mtl.m's does. Set after it, every
     // dispatch read the previous one's: Link's Awakening's light culling (tile = workgroup y × c0[0x200] + workgroup x) ran after a 2x1x1 dispatch, so of its 30x17
     // tiles it wrote only 0-61. Indirect counts are copied on the GPU into a fresh c0 segment below
@@ -509,14 +570,31 @@ static void dispatch(const p_dispatch *d) {
             }
         }
     }
-    pthread_mutex_lock(&g_cpipe_mu); VkPipeline p = nvn_hm_get(&g_cpipes, ck); pthread_mutex_unlock(&g_cpipe_mu);
-    if (!p) {
-        uint64_t tb = g_prof_on ? tick() : 0; p = compute_build(cs, ck[1], ck[2]); if (g_prof_on) g_prof_ns[7] += tick() - tb;
-        pthread_mutex_lock(&g_cpipe_mu); VkPipeline had = nvn_hm_get(&g_cpipes, ck);
-        if (had) { if (p != (void *)1) vkDestroyPipeline(V.dev, p, NULL); p = had; } else nvn_hm_put(&g_cpipes, ck, p);   // (compute_warm made it meanwhile)
-        pthread_mutex_unlock(&g_cpipe_mu);
+    enum { CPIPE_L1 = 16 };
+    static struct { uint64_t ck[3]; VkPipeline p; VkPipelineLayout layout; } g_cpipe_l1[CPIPE_L1];
+    uint64_t ch = ck[0] ^ (ck[1] * 0x9e3779b97f4a7c15ull) ^ (ck[2] * 0xc2b2ae3d27d4eb4full);
+    unsigned cl1 = (unsigned)((ch ^ (ch >> 32)) & (CPIPE_L1 - 1));
+    VkPipeline p = VK_NULL_HANDLE; VkPipelineLayout layout = VK_NULL_HANDLE;
+    if (g_cpipe_l1[cl1].p && g_cpipe_l1[cl1].ck[0] == ck[0] && g_cpipe_l1[cl1].ck[1] == ck[1] && g_cpipe_l1[cl1].ck[2] == ck[2]) {
+        p = g_cpipe_l1[cl1].p; layout = g_cpipe_l1[cl1].layout;
+    } else {
+        VkDescriptorSetLayout dsl[5] = {cs->dsl}; layout = vk_pipeline_layout(dsl, 1);
+        pthread_mutex_lock(&g_cpipe_mu); p = nvn_hm_get(&g_cpipes, ck); pthread_mutex_unlock(&g_cpipe_mu);
+        if (!p) {
+            uint64_t tb = g_prof_on ? tick() : 0; p = compute_build(cs, ck[1], ck[2]); if (g_prof_on) g_prof_ns[7] += tick() - tb;
+            pthread_mutex_lock(&g_cpipe_mu); VkPipeline had = nvn_hm_get(&g_cpipes, ck);
+            if (had) { if (p != (void *)1) vkDestroyPipeline(V.dev, p, NULL); p = had; } else nvn_hm_put(&g_cpipes, ck, p);   // (compute_warm made it meanwhile)
+            pthread_mutex_unlock(&g_cpipe_mu);
+        }
+        if (p != (void *)1 && p != VK_NULL_HANDLE) {
+            memcpy(g_cpipe_l1[cl1].ck, ck, sizeof ck); g_cpipe_l1[cl1].p = p; g_cpipe_l1[cl1].layout = layout;
+        }
     }
     if (p == (void *)1) return;
+    if (!nvn_hm_get(&g_cpipe_rec_seen, ck) && g_cpipe_rec_seen.n < 4096) {
+        nvn_hm_put(&g_cpipe_rec_seen, ck, (void *)1);
+        cpipe_record(ck);
+    }
     vk_barrier_compute_before(cb, d->ind != 0);
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, (uint32_t)cs->ndyn, dofs);

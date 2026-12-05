@@ -1648,8 +1648,8 @@ static int motion_raw(void) {
 }
 static int on_sensor(int fd, int events, void *data) {
     (void)fd; (void)events; (void)data;
-    static double thr, gx, gy, gz, peak, acc[3] = {0, 0, ASENSOR_STANDARD_GRAVITY}; static int64_t last = -1, prev_t; static int init;
-    if (!thr) { const char *e = getenv("DM_SHAKE_G"); thr = e && atof(e) > 0 ? atof(e) : 1.5; }
+    static double thr = -1.0, gx, gy, gz, peak, acc[3] = {0, 0, ASENSOR_STANDARD_GRAVITY}; static int64_t last = -1, prev_t; static int init;
+    if (thr < 0.0) { const char *e = getenv("DM_SHAKE_G"); thr = (e && *e && atof(e) <= 0.0) ? 1e9 : (e && atof(e) > 0 ? atof(e) : 1.5); }
     ASensorEvent ev[16]; ssize_t n;
     while ((n = ASensorEventQueue_getEvents(g_sq, ev, 16)) > 0) for (ssize_t i = 0; i < n; i++) {
         if (ev[i].type == ASENSOR_TYPE_GYROSCOPE) { motion_feed(&ev[i], acc); continue; }
@@ -1673,17 +1673,25 @@ static int on_sensor(int fd, int events, void *data) {
     return 1;
 }
 static void shake_start(void) {
+    const char *e = getenv("DM_SHAKE_G"), *mo = getenv("DM_MOTION");
+    int motion_off = (mo && !atoi(mo));
+    int shake_off = (e && *e && atof(e) <= 0.0);
+    if (motion_off && shake_off) {
+        g_accel = NULL; g_gyro = NULL; g_sq = NULL;
+        LOG("front end: DM_MOTION=0 and DM_SHAKE_G=0: IMU sensors disabled");
+        return;
+    }
     ASensorManager *m = ASensorManager_getInstanceForPackage(NULL);
     g_accel = m ? ASensorManager_getDefaultSensor(m, ASENSOR_TYPE_ACCELEROMETER) : NULL;
     if (!g_accel) { LOG("front end: no accelerometer, shaking the device does nothing"); return; }
     g_sq = ASensorManager_createEventQueue(m, g_ilooper, 2, on_sensor, NULL);
-    const char *e = getenv("DM_SHAKE_G"), *mo = getenv("DM_MOTION");
-    if (!(mo && !atoi(mo))) {
+    if (!motion_off) {
         g_gyro = ASensorManager_getDefaultSensor(m, ASENSOR_TYPE_GYROSCOPE);
         if (g_gyro) { rotation_start(); LOG("front end: the device's gyroscope (%s) moves the controller's six-axis sensor", ASensor_getName(g_gyro)); }
         else LOG("front end: no gyroscope: using accelerometer-only shake");
     } else LOG("front end: DM_MOTION=0: using accelerometer-only shake");
     if (g_gyro && motion_raw()) LOG("front end: DM_MOTION_RAW=1: raw device motion without automatic shake override");
+    else if (shake_off) LOG("front end: DM_SHAKE_G=0: automatic shake disabled");
     else LOG("front end: shaking the device shakes the controller (threshold %.2f G)", e && atof(e) > 0 ? atof(e) : 1.5);
     shake_sensor(!atomic_load(&g_bg));
 }
@@ -1874,6 +1882,8 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_SXS_FAST_AO", "1", 0);
         setenv("DM_VK_SWAP_IMAGES", "3", 0);
         setenv("DM_VK_PQ_MAX", low_clock ? "2" : "1", 0);
+        setenv("DM_MOTION", "0", 0);
+        setenv("DM_SHAKE_G", "0", 0);
     }
     { g_program_index = (int)(DM_GAME_PROGRAM_ID & 0xfffu);
       // FindClass from this native callback can use the system class loader, which
@@ -1908,7 +1918,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
               setenv("DM_SVC_SPIN_US", "0", 0);
               setenv("DM_QOS_MAP", "1", 0);
           }
-          LOG("SXSG CPU max %ld MHz (%s): spin=%s/%s qos_map=%s lrz=%s cb_draws=%s pq_max=%s turbo=%s",
+          LOG("SXSG CPU max %ld MHz (%s): spin=%s/%s qos_map=%s lrz=%s cb_draws=%s pq_max=%s turbo=%s motion=%s shake=%s",
               max_mhz, low_clock ? "mid/low" : "flagship",
               getenv("DM_SVC_SPIN") ? getenv("DM_SVC_SPIN") : "1",
               getenv("DM_SVC_SPIN_US") ? getenv("DM_SVC_SPIN_US") : "0",
@@ -1916,7 +1926,9 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
               getenv("DM_VK_LRZ_TOUCH") ? getenv("DM_VK_LRZ_TOUCH") : "1",
               getenv("DM_VK_CB_DRAWS") ? getenv("DM_VK_CB_DRAWS") : "128",
               getenv("DM_VK_PQ_MAX") ? getenv("DM_VK_PQ_MAX") : "4",
-              getenv("DM_GPU_TURBO") ? getenv("DM_GPU_TURBO") : "0");
+              getenv("DM_GPU_TURBO") ? getenv("DM_GPU_TURBO") : "0",
+              getenv("DM_MOTION") ? getenv("DM_MOTION") : "1",
+              getenv("DM_SHAKE_G") ? getenv("DM_SHAKE_G") : "1.5");
       }
       // A standalone Program 1 APK and a companion bundled under program1/ both use the same host.
       char id[32]; snprintf(id, sizeof id, "%016llx", (unsigned long long)((DM_GAME_PROGRAM_ID & ~0xfffull) | (unsigned)g_program_index)); setenv("DM_PROGRAM_ID", id, 1);

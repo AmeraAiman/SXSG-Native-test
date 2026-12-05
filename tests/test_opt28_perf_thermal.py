@@ -855,6 +855,107 @@ int main(void) {
             res = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
+    def test_sxsg_imu_disabled_by_default_and_clean_opt_out(self):
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        tsv_src = (ROOT / 'nxnative/dm/games/01005EA01C0FC000/android.tsv').read_text(encoding='utf-8')
+        self.assertIn('setenv("DM_MOTION", "0", 0);', front_src)
+        self.assertIn('setenv("DM_SHAKE_G", "0", 0);', front_src)
+        self.assertIn('env\tDM_MOTION=0', tsv_src)
+        self.assertIn('env\tDM_SHAKE_G=0', tsv_src)
+
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        hid = (ROOT / 'nxnative/dm/host/hle_hid.c').read_text(encoding='utf-8')
+        shake = csrc.between(hid, '#define SHAKE_HZ', 'void dm_input_set(')
+        motion = csrc.between(hid, 'typedef struct { int64_t delta_ns', '// SixAxisSensorHandle:')
+        sensor = csrc.between(front_src, 'static void motion_feed(', 'static void *input_thread(')
+        harness = r'''
+#include <assert.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include "dm_input.h"
+#define LOG(...) do {} while (0)
+static uint64_t guest_ns(void) { return 1000000000ull; }
+static _Atomic uint64_t g_btn, g_pad_btn[DM_PLAYERS];
+''' + shake + motion + r'''
+enum { ASENSOR_TYPE_ACCELEROMETER = 1, ASENSOR_TYPE_GYROSCOPE = 4 };
+#define ASENSOR_STANDARD_GRAVITY 9.80665f
+typedef int ASensor, ASensorManager, ASensorEventQueue;
+typedef struct { int type; int64_t timestamp; union { struct { float x, y, z; } vector, acceleration; }; } ASensorEvent;
+static ASensor device_accel, device_gyro;
+static ASensorEventQueue queue;
+static ASensorEventQueue *g_sq;
+static const ASensor *g_accel, *g_gyro;
+static int g_rot, manager_calls, queue_calls;
+static void *g_ilooper;
+static _Atomic int g_bg;
+static uint64_t g_shake_btn;
+static ASensorManager *ASensorManager_getInstanceForPackage(const char *p) { (void)p; manager_calls++; return &queue; }
+static const ASensor *ASensorManager_getDefaultSensor(ASensorManager *m, int t) {
+    (void)m; return t == ASENSOR_TYPE_ACCELEROMETER ? &device_accel : &device_gyro;
+}
+static ASensorEventQueue *ASensorManager_createEventQueue(ASensorManager *m, void *l, int id,
+                                                       int (*cb)(int, int, void *), void *d) {
+    (void)m; (void)l; (void)id; (void)cb; (void)d; queue_calls++; return &queue;
+}
+static const char *ASensor_getName(const ASensor *s) { (void)s; return "synthetic"; }
+static ssize_t ASensorEventQueue_getEvents(ASensorEventQueue *q, ASensorEvent *o, size_t c) { (void)q; (void)o; (void)c; return 0; }
+static void rotation_start(void) {}
+static void rotation_poll(int64_t now) { (void)now; }
+static void shake_sensor(int on) { (void)on; }
+static pthread_mutex_t g_slot_mu = PTHREAD_MUTEX_INITIALIZER;
+static void pad_publish(int p) { (void)p; atomic_store(&g_pad_btn[0], g_shake_btn); shake_note(); }
+''' + sensor + r'''
+int main(void) {
+    (void)on_sensor; (void)motion_feed; (void)mo_moving; (void)six_sample; (void)ASensor_getName;
+    setenv("DM_MOTION", "0", 1);
+    setenv("DM_SHAKE_G", "0", 1);
+    shake_start();
+    assert(g_accel == NULL && g_gyro == NULL && g_sq == NULL);
+    assert(manager_calls == 0 && queue_calls == 0);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt33_imu_') as tmp:
+            c = Path(tmp) / 'imu.c'
+            exe = Path(tmp) / 'imu'
+            c.write_text(harness, encoding='utf-8')
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+                                  '-I' + str(ROOT / 'nxnative/dm/host'), str(c),
+                                  '-lm', '-pthread', '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_opt33_l1_caches_and_compute_warm_guards(self):
+        passes_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_passes.inc').read_text(encoding='utf-8')
+        pipes_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_pipelines.inc').read_text(encoding='utf-8')
+        desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
+        xfb_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_xfb.inc').read_text(encoding='utf-8')
+
+        self.assertIn('t_rp_l1[RP_L1]', passes_src)
+        self.assertIn('g_fb_l1[FB_L1]', passes_src)
+        self.assertIn('driver_hash(k, sizeof *k)', passes_src)
+
+        self.assertIn('g_sh_l1[SH_L1]', pipes_src)
+        self.assertIn('if (S.sh[st] != nw[st]) { S.sh[st] = nw[st]; g_pipe_gen++; }', pipes_src)
+
+        self.assertIn('typedef struct { uint64_t gtex, vdrop, prel, dnow, fence, samp_seq; } stage_snap_t;', desc_src)
+        self.assertIn('g_tex_snap_on', desc_src)
+
+        self.assertIn('setpriority(PRIO_PROCESS, 0, 15);', xfb_src)
+        self.assertIn('vk_cpipes.bin', xfb_src)
+        self.assertIn('DM_VK_COMPUTE_WARM_ALL', xfb_src)
+        self.assertIn('dm_android_thermal_status', xfb_src)
+        self.assertIn('g_cpipe_l1[CPIPE_L1]', xfb_src)
+
 
 if __name__ == '__main__':
     unittest.main()

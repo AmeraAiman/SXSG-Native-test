@@ -11,6 +11,9 @@ static void shader_dump(const prog_t *p, unsigned i, uint64_t kk) {
     fwrite(p->sd[i].control, 1, 0x880, f); if (ncode < (1u << 24)) fwrite((const void *)(uintptr_t)p->sd[i].data, 1, ncode, f); fclose(f);
     VKLOG("shader %016llx written to %s", (unsigned long long)kk, path);
 }
+enum { SH_L1 = 256 };
+static struct { uint64_t key; int stage; vkshader_t *sh; } g_sh_l1[SH_L1];
+static inline unsigned sh_l1_idx(uint64_t kk) { return (unsigned)((kk ^ (kk >> 16) ^ (kk >> 32)) & (SH_L1 - 1)); }
 static void bind_program(const p_bind_program *bp) {
     // NVN binds by stage mask (vertex 1, fragment 2, geometry 4, tessellation 8 / 0x10, compute 0x20): only the masked stages change, so a game that keeps
     // its vertex and fragment shaders in programs of their own (NEO, AI: THE SOMNIUM FILES) binds them one after the other and draws with both.
@@ -20,23 +23,36 @@ static void bind_program(const p_bind_program *bp) {
     if (!mask && bp->prog) {
         for (unsigned i = 0; i < 6; i++) {
             uint8_t k[8]; if (!prog_key(bp->prog, i, k)) break;
-            uint64_t kk = key64(k); int st = kk ? vk_shader_stage(kk) : -1;
+            uint64_t kk = key64(k);
+            int st = -1;
+            if (kk) {
+                unsigned idx = sh_l1_idx(kk);
+                st = (g_sh_l1[idx].sh && g_sh_l1[idx].key == kk) ? g_sh_l1[idx].stage : vk_shader_stage(kk);
+            }
             if (st >= 0 && st < 6) mask |= (1u << st);
         }
     }
     if (!mask) mask = 0x3f;
-    for (int st = 0; st < 6; st++) if (mask >> st & 1) { if (S.sh[st]) g_pipe_gen++; S.sh[st] = NULL; }
+    vkshader_t *nw[6]; memcpy(nw, S.sh, sizeof nw);
+    for (int st = 0; st < 6; st++) if (mask >> st & 1) nw[st] = NULL;
     S.prog = bp->prog;
     if (S.prog) for (unsigned i = 0; i < 6; i++) {
         uint8_t k[8]; if (!prog_key(S.prog, i, k)) break;
-        uint64_t kk = key64(k); int st = kk ? vk_shader_stage(kk) : -1;
-        if (kk && st < 0) {   // the draw or dispatch is skipped. Logged once per shader (the first 16 binds were 4 shaders of Xenoblade Chronicles 3 over and over, which hid others)
+        uint64_t kk = key64(k);
+        if (!kk) continue;
+        unsigned idx = sh_l1_idx(kk);
+        int hit = (g_sh_l1[idx].sh && g_sh_l1[idx].key == kk);
+        int st = hit ? g_sh_l1[idx].stage : vk_shader_stage(kk);
+        if (st < 0) {   // the draw or dispatch is skipped. Logged once per shader (the first 16 binds were 4 shaders of Xenoblade Chronicles 3 over and over, which hid others)
             static uint64_t seen[256]; static int nseen; int known = 0; for (int j = 0; j < nseen; j++) if (seen[j] == kk) { known = 1; break; }
-            if (!known && nseen < 256) { seen[nseen++] = kk; void vk_shader_missing(uint64_t key); vk_shader_missing(kk); shader_dump(S.prog, i, kk); } }
+            if (!known && nseen < 256) { seen[nseen++] = kk; void vk_shader_missing(uint64_t key); vk_shader_missing(kk); shader_dump(S.prog, i, kk); }
+        }
         if (st < 0 || st > 5 || !(mask >> st & 1)) continue;
-        vkshader_t *sh = vk_shader(kk, st);
-        if (S.sh[st] != sh) { S.sh[st] = sh; g_pipe_gen++; }
+        vkshader_t *sh = hit ? g_sh_l1[idx].sh : vk_shader(kk, st);
+        if (!hit && sh) { g_sh_l1[idx].key = kk; g_sh_l1[idx].stage = st; g_sh_l1[idx].sh = sh; }
+        nw[st] = sh;
     }
+    for (int st = 0; st < 6; st++) if (S.sh[st] != nw[st]) { S.sh[st] = nw[st]; g_pipe_gen++; }
     S.prog_ok = S.sh[0] || S.sh[5];   // a vertex-only program draws depth only (prepare_draw)
 }
 typedef struct {

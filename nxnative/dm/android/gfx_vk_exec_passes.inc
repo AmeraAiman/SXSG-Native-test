@@ -36,7 +36,15 @@ static nvn_hmap g_rps = {.klen = sizeof(rpkey)}, g_fbs = {.klen = sizeof(fbkey)}
 static int rp_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("DM_VK_RP"); on = V.has_imageless && (!V.has_dynrender || !(e && !atoi(e))); VKLOG("passes: %s", on ? "render pass objects with imageless framebuffers" : "dynamic rendering"); } return on; }
 static int fmt_has_depth(uint32_t f) { return f && f != VK_FORMAT_S8_UINT; }
 static int fmt_has_stencil(uint32_t f) { return f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D32_SFLOAT_S8_UINT || f == VK_FORMAT_S8_UINT || f == VK_FORMAT_D16_UNORM_S8_UINT; }
+enum { RP_L1 = 64, FB_L1 = 64 };
+static __thread struct { uint64_t h; rpkey k; VkRenderPass rp; } t_rp_l1[RP_L1];
+static struct { uint64_t h; fbkey k; VkFramebuffer fb; } g_fb_l1[FB_L1];
+static uint64_t driver_hash(const void *data, size_t n);
 static VkRenderPass rp_get(const rpkey *k) {
+    uint64_t h = driver_hash(k, sizeof *k);
+    unsigned slot = (unsigned)(h & (RP_L1 - 1));
+    if (t_rp_l1[slot].rp && t_rp_l1[slot].h == h && !memcmp(&t_rp_l1[slot].k, k, sizeof *k))
+        return t_rp_l1[slot].rp;
     pthread_mutex_lock(&g_rp_mu); VkRenderPass rp = nvn_hm_get(&g_rps, k);
     if (!rp) {
         VkAttachmentDescription2 ad[9]; VkAttachmentReference2 cr[8], dr; uint32_t na = 0;
@@ -57,13 +65,19 @@ static VkRenderPass rp_get(const rpkey *k) {
         VkRenderPassCreateInfo2 ci = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2, NULL, 0, na, ad, 1, &sd, 0, NULL, 0, NULL};
         if (vkCreateRenderPass2(V.dev, &ci, NULL, &rp)) { VKRED_ONCE(70, "vkCreateRenderPass2 failed"); rp = VK_NULL_HANDLE; } else nvn_hm_put(&g_rps, k, rp);
     }
-    pthread_mutex_unlock(&g_rp_mu); return rp;
+    pthread_mutex_unlock(&g_rp_mu);
+    if (rp) { t_rp_l1[slot].h = h; t_rp_l1[slot].k = *k; t_rp_l1[slot].rp = rp; }
+    return rp;
 }
 static VkRenderPass rp_compat(uint32_t ncol, const uint32_t *cfmt, uint32_t dfmt, uint32_t samples) {   // for pipelines: every load operation LOAD
     rpkey k; memset(&k, 0, sizeof k); k.ncol = ncol; for (uint32_t i = 0; i < ncol && i < 8; i++) { k.cfmt[i] = cfmt[i]; k.cload[i] = VK_ATTACHMENT_LOAD_OP_LOAD; }
     k.dfmt = dfmt; k.dload = k.sload = VK_ATTACHMENT_LOAD_OP_LOAD; k.dstore = VK_ATTACHMENT_STORE_OP_STORE; k.samples = samples ? samples : 1; return rp_get(&k);
 }
 static VkFramebuffer fb_get(const fbkey *k) {
+    uint64_t h = driver_hash(k, sizeof *k);
+    unsigned slot = (unsigned)(h & (FB_L1 - 1));
+    if (g_fb_l1[slot].fb && g_fb_l1[slot].h == h && !memcmp(&g_fb_l1[slot].k, k, sizeof *k))
+        return g_fb_l1[slot].fb;
     pthread_mutex_lock(&g_rp_mu); VkFramebuffer fb = nvn_hm_get(&g_fbs, k);
     if (!fb) {
         VkFramebufferAttachmentImageInfo ai[9]; VkFormat vf[9][4];
@@ -74,7 +88,9 @@ static VkFramebuffer fb_get(const fbkey *k) {
         VkFramebufferCreateInfo ci = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, &aci, VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT, k->rp, k->n, NULL, k->w, k->h, k->layers};
         if (vkCreateFramebuffer(V.dev, &ci, NULL, &fb)) { VKRED_ONCE(71, "vkCreateFramebuffer failed"); fb = VK_NULL_HANDLE; } else nvn_hm_put(&g_fbs, k, fb);
     }
-    pthread_mutex_unlock(&g_rp_mu); return fb;
+    pthread_mutex_unlock(&g_rp_mu);
+    if (fb) { g_fb_l1[slot].h = h; g_fb_l1[slot].k = *k; g_fb_l1[slot].fb = fb; }
+    return fb;
 }
 // the attachments begin_pass found, for the render pass begin: each colour slot's (and the depth's) image, view, view format and layers, size at the view's level
 static struct { vkimg_t *im; VkImageView v; uint32_t fmt, layers, w, h, bc_lv, bc_ly, bc_nly; VkImageUsageFlags usage; } P_att[9];   // (bc_*: a block-compressed image's stand-in, the level and layers this pass draws)

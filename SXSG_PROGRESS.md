@@ -148,7 +148,12 @@
     - `vk_sxs_tile_sg_pin()` обобщён на **любые Adreno 6xx/7xx GPU с `subgroupSize == 128`** (включая Redmi Adreno 618), фиксируя `subgroup 64` для 8×8 compute-шейдеров `tiled_deferred_rendering` (`DM_SXS_TILE_SUBGROUP=0` выключает), без влияния на Adreno 830 (`subgroupSize 64`).
     - Расширен `MEMO_REFS` (`32 -> 48`) в `g_smemo` для кэширования большего числа PBR-фрагментных шейдеров Shadow; оставлены 4-аккумуляторные хэши `set_hash()`/`driver_hash()`, 4× `memcpy` в `drv_segment()`, линейно-пробуемая prehashed таблица `pipe_map_get`/`pipe_map_put`, MRU-поиск `g_smemo_last`, защита `g_pset_safe` при нехватке пула и `-fomit-frame-pointer` в release-сборке.
     - В `zone_is_soc()` отфильтрована служебная строка Qualcomm `"socd"` (процент батареи не принимается за °C чипа), в `task_ticks()` потоки `vk prewarm`/`vk compute warm` исключены из ADPF, исправлена гонка `g_frame_gpu_mu`, а `try_fast_load()` пропускает клиппируемые Shadow VS без `depth_clamp`.
-- [ ] **Этап 16 (Опционально):**
+- [x] **Этап 16 (`opt33`, `versionCode=37` — Снижение CPU-пробуждений, стартового нагрева и мьютексов реплея):**
+  - **Отключение неиспользуемого 200 Гц гироскопа и акселерометра SXSG (`front_android.c`, `01005EA01C0FC000/android.tsv`, `settings.tsv`):** добавлена поддержка полного отключения IMU (`DM_MOTION=0` + `DM_SHAKE_G=0`), убирающая ~400 пробуждений `input_thread`/сек, питание датчиков и опрос `Display.getRotation` через JNI (вкл. обратно через `env.txt`); скоуп `DM_MOTION` и `DM_SHAKE_G` в `settings.tsv` переведён в `profile`.
+  - **Термо-троттлинг и точечный прогрев `compute_warm()` (`gfx_vk_exec_xfb.inc`, `settings.tsv`):** снижен приоритет потока прогрева (`nice 15`), добавлены термо-паузы (12/40 мс при `soc >= 70/78`, `bat >= 39/41`, `ts >= 2/3`), запись реально использованных compute-ключей в `vk_cpipes[_pN].bin` (на повторных запусках компилируются только нужные движку шейдеры вместо 246 бандловых, настройка `DM_VK_COMPUTE_WARM_ALL=1` отключает отбор) и L1-кэш `g_cpipe_l1[16]` в `dispatch()`.
+  - **Беcблокировочные L1-кэши горячего пути реплея (`gfx_vk_exec_passes.inc`, `gfx_vk_exec_pipelines.inc`, `gfx_vk_exec_descriptors.inc`):** добавлены `t_rp_l1[64]` и `g_fb_l1[64]` через `driver_hash` для `rp_get()`/`fb_get()` (снятие ~240 блокировок `g_rp_mu` за кадр), `g_sh_l1[256]` и точный дифф `g_pipe_gen` в `bind_program()`, а также per-stage снимок `g_tex_snap` в `stage_set()` (убраны повторные атомики и вызовы `nvn_dirty_now()`/`mtl_last_fence()` на каждую текстуру).
+  - **Тесты и релизная сборка (`opt33`, `versionCode=37`):** 84/84 тестов в 16 наборах (`tests/test_opt28_perf_thermal.py`, `test_android_motion.py`, `test_settings.py`, `test_vk_indirect_compute.py` и др.) пройдены; `libdmhost.so` (2137 KB) собран, APK `.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt33.apk` (SHA-256 `b9a3bad275dbf24664cf2ef8bbc2df5e1c37fa8578cde8dbd51f48f86064482a`) проверен и установлен.
+- [ ] **Этап 17 (Опционально):**
   - Перенести оффсеты Sonic Generations v0 (`cf18321e388fe490cdf35e548c70716f`) на Sonic v1 (`d91c67509c6aed8d949e33c6b1aee307`), подтягивать при необходимости обновления из `upstream`.
 
 ---
@@ -171,32 +176,32 @@
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/build.py --game 01005EA01C0FC000 \
   --ndk /data/data/com.termux/files/home/Android/Sdk/ndk/29.0.14206865 \
-  --release --adrenotools --out .work/shadow1080-opt32
+  --release --adrenotools --out .work/shadow1080-opt33
 ```
 
-### Сборка APK `opt32` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
+### Сборка APK `opt33` (с лаунчером первого запуска, шейдерами, `sxsg_mods.bin` и `libc++_shared.so`)
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 python3 nxnative/dm/android/tools/pack_sxsg_apk.py \
-  --libdmhost .work/shadow1080-opt32/libdmhost.so \
-  --adrenotools-dir .work/shadow1080-opt32 \
+  --libdmhost .work/shadow1080-opt33/libdmhost.so \
+  --adrenotools-dir .work/shadow1080-opt33 \
   --sxmp .work/sxsg-opt24/sxsg_mods.bin \
   --shadow-shaders .work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv \
   --sonic-shaders .work/sxsg-sonic-input/01005EA01C0FC001_build/android/shaders.dmsv \
-  --version-code 36 \
-  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt32.apk
+  --version-code 37 \
+  --out .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt33.apk
 ```
 
 ### Проверка целостности и подписи APK
 ```bash
 cd /data/data/com.termux/files/home/nx2android && \
 /data/data/com.termux/files/home/Android/Sdk/build-tools/36.0.0/apksigner verify \
-  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt32.apk
+  .work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt33.apk
 ```
 
 ### Установка APK на устройство (без автозапуска)
 ```bash
-su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt32.apk /data/local/tmp/opt32.apk && chmod 644 /data/local/tmp/opt32.apk && pm install -r /data/local/tmp/opt32.apk && rm -f /data/local/tmp/opt32.apk'
+su -c 'cp /data/data/com.termux/files/home/nx2android/.work/final-artifacts/SonicXShadowGenerations-shadow120-1080-opt33.apk /data/local/tmp/opt33.apk && chmod 644 /data/local/tmp/opt33.apk && pm install -r /data/local/tmp/opt33.apk && rm -f /data/local/tmp/opt33.apk'
 ```
 
 ### Чтение лога игры (`log.txt`)

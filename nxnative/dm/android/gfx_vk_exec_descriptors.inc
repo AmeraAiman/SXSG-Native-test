@@ -64,6 +64,8 @@ static uint64_t mem_handle(uint64_t h) {
 static uint32_t g_dispatch[3], g_draw_binst;
 static uint64_t g_ssbo_gen[6];
 static struct { uint64_t epoch, pset_gen, ssbo_gen; uint32_t binst; VkBuffer b; VkDeviceSize o; int is_const; } g_drv0_fast[3];
+typedef struct { uint64_t gtex, vdrop, prel, dnow, fence, samp_seq; } stage_snap_t;
+static stage_snap_t g_tex_snap; static int g_tex_snap_on;
 #define SB_ALIGN 256   // storage buffers are bound from this boundary below their address (dm/android/tools/shader_vk.py SB_ALIGN, which the shaders were translated for)
 static void drv_segment(int st, int bank, uint8_t *d, int dyn) {
     memset(d, 0, bank ? 0x968 : 0x648);
@@ -117,7 +119,16 @@ static VkSampler samp_for(int st, const dmsv_bind *b, uint64_t texh, int nearest
     default: break;
     }
     VkSampler vk_samp_by_id_nearest(int sid); uint64_t mtl_samp_seq(void);
-    if (!g_samp_snap || seq >= mtl_samp_seq()) seq = 0;   // no registration since the bind: the newest (the cached lookups)
+    uint64_t samp_seq = 0;
+    if (g_samp_snap) {
+        if (g_tex_snap_on) {
+            if (g_tex_snap.samp_seq == UINT64_MAX) g_tex_snap.samp_seq = mtl_samp_seq();
+            samp_seq = g_tex_snap.samp_seq;
+        } else {
+            samp_seq = mtl_samp_seq();
+        }
+    }
+    if (!g_samp_snap || seq >= samp_seq) seq = 0;   // no registration since the bind: the newest (the cached lookups)
     VkSampler s = !sid ? VK_NULL_HANDLE : seq ? vk_samp_at_ex(sid, seq, nearest, unclamped) : nearest ? vk_samp_by_id_nearest(sid) : unclamped ? samp_cached_unclamped(sid) : samp_cached(sid);
     static int nsl; if (g_tracing || (g_x_logfs && S.sh[1] && S.sh[1]->key == g_x_logfs && nsl++ < 60)) { char d[256]; void vk_samp_describe_at(int sid, uint64_t seq, char *out, size_t n); vk_samp_describe_at(sid, seq, d, sizeof d); VKLOG("  %sbinding %d: %s (texture handle %#llx, present %llu, pass %d, thread %d)", g_tracing ? "" : "logfs ", b->binding, d, (unsigned long long)texh, (unsigned long long)g_tex_frame, g_sub_pass - 1, (int)gettid()); }
     return s ? s : vk_dummy_sampler();
@@ -126,6 +137,7 @@ static VkSampler samp_for(int st, const dmsv_bind *b, uint64_t texh, int nearest
 // locks (NEO: about 2 ms a frame). An entry holds while no texture ID is registered again and no view is dropped (g_tex_gen)
 extern uint64_t g_tex_gen;
 uint64_t nvn_dirty_now(void);
+uint64_t mtl_samp_seq(void);
 enum { TVC = 8192 };
 static struct { uint64_t epoch, gen, vdrop, dirty, pkg_rel; int tid, dim, arr, num, sc; uint8_t unclamped, persist; VkImageView v; vkimg_t *im; } g_tvc[TVC];
 // what a view's texels are, as gfx_vk_shader.c's integer-texel variants need it: 0 float, 1 uint (unsigned integer formats, a stencil), 2 int
@@ -153,10 +165,11 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
     int unclamped = (b->dim == 2 || b->dim == 3);   // 3D textures, cubemaps, cubemap arrays keep full mip range
     unsigned ck = ((unsigned)tid * 2654435761u ^ (unsigned)b->dim * 97u ^ (unsigned)(b->flags & 1) ^ (unsigned)sc * 0x9E37u) & (TVC - 1);
     int logfs = g_x_logfs && S.sh[1] && S.sh[1]->key == g_x_logfs && st == 1; static int nlogfs; if (logfs && nlogfs >= 60) logfs = 0;
-    uint64_t gtex = __atomic_load_n(&g_tex_gen, __ATOMIC_ACQUIRE);
-    uint64_t vdrop = __atomic_load_n(&g_view_drop_gen, __ATOMIC_ACQUIRE);
-    uint64_t prel = __atomic_load_n(&g_pkg_rel_gen, __ATOMIC_ACQUIRE);
-    uint64_t dnow = nvn_dirty_now();
+    uint64_t gtex = g_tex_snap_on ? g_tex_snap.gtex : __atomic_load_n(&g_tex_gen, __ATOMIC_ACQUIRE);
+    uint64_t vdrop = g_tex_snap_on ? g_tex_snap.vdrop : __atomic_load_n(&g_view_drop_gen, __ATOMIC_ACQUIRE);
+    uint64_t prel = g_tex_snap_on ? g_tex_snap.prel : __atomic_load_n(&g_pkg_rel_gen, __ATOMIC_ACQUIRE);
+    uint64_t dnow = g_tex_snap_on ? g_tex_snap.dnow : nvn_dirty_now();
+    uint64_t fence = g_tex_snap_on ? g_tex_snap.fence : mtl_last_fence() + 1;
     int tvc_ok = g_tvc[ck].gen == gtex && g_tvc[ck].tid == tid && g_tvc[ck].dim == b->dim && g_tvc[ck].arr == (b->flags & 1) && g_tvc[ck].sc == sc &&
         (g_tvc[ck].epoch == g_set_epoch ||
          (g_persist_desc && g_tvc[ck].persist && g_tvc[ck].vdrop == vdrop &&
@@ -165,7 +178,7 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         vkimg_t *im = g_tvc[ck].im;
         ii->imageView = g_tvc[ck].v;
         if (im) {
-            im->used = g_tex_frame; im->last_use = mtl_last_fence() + 1;
+            im->used = g_tex_frame; im->last_use = fence;
             if (im->packaged) im->pkg_used = g_tex_frame;
             if (storage) im->gpu_w = 1;
             vk_watch(im, "sampled");
@@ -212,7 +225,7 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         if (g_tracing || logfs) VKLOG("  %stexture binding %d handle %#llx id %d: %ux%u nvn format %#x target %d serial %llu pool %p+%#llx size %#llx (mem %p, flags %#x, pool flags %#x, packaged layout %d) → image %p (%ux%u fmt %d layers %u levels %u, gpu-written %d) view %p", logfs ? "logfs " : "", b->binding, (unsigned long long)h, tid, t->d.width, t->d.height, t->d.format, t->d.target,
                              (unsigned long long)t->serial, (const void *)t->pool, (unsigned long long)t->off, (unsigned long long)t->L.size, (const void *)t->mem, (unsigned)t->d.flags, t->pool ? (unsigned)t->pool->flags : 0u, (int)t->has_layout, (void *)im, im ? im->w : 0, im ? im->h : 0, im ? im->fmt : 0, im ? im->layers : 0, im ? im->levels : 0, im ? (int)im->gpu_w : -1, (void *)ii->imageView);
         if (im) {
-            im->used = g_tex_frame; im->last_use = mtl_last_fence() + 1;
+            im->used = g_tex_frame; im->last_use = fence;
             if (im->packaged) im->pkg_used = g_tex_frame;
             u |= (im->wseq != 0) || im->vtype == VK_IMAGE_VIEW_TYPE_CUBE || im->vtype == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY || im->vtype == VK_IMAGE_VIEW_TYPE_3D;
         }
@@ -626,6 +639,8 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     uint64_t gtex = __atomic_load_n(&g_tex_gen, __ATOMIC_ACQUIRE), gsamp = __atomic_load_n(&g_samp_gen, __ATOMIC_ACQUIRE);   // before collecting: a change racing it (game thread) leaves the memo outdated
     uint64_t vdrop = __atomic_load_n(&g_view_drop_gen, __ATOMIC_ACQUIRE), prel = __atomic_load_n(&g_pkg_rel_gen, __ATOMIC_ACQUIRE), dnow = nvn_dirty_now();
     uint32_t gpool = vk_pool_gen();
+    g_tex_snap = (stage_snap_t){gtex, vdrop, prel, dnow, mtl_last_fence() + 1, UINT64_MAX};
+    g_tex_snap_on = 1;
     VkDescriptorSet set = VK_NULL_HANDLE; struct { uint32_t b, o; int i; } dp[96]; int nd = 0; uint64_t tb0 = tick();
     VkWriteDescriptorSet w[96]; VkDescriptorBufferInfo bi[96]; VkDescriptorImageInfo ii[96 * 4]; VkBufferView bv[128]; uint32_t nw = 0, nii = 0, nbv = 0;
     int ncb = 0; uint8_t mci[MEMO_CB]; VkDescriptorBufferInfo mcd[MEMO_CB];   // the constant buffers, for the memo
@@ -818,6 +833,7 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
         }
         nw++;
     }
+    g_tex_snap_on = 0;
     for (int j = 0; j < nd; j++) dofs[j] = dp[j].o;
     if (g_tracing) for (int j = 0; j < nd; j++) VKLOG("  stage %d binding %u: dynamic offset %u", st, dp[j].b, dp[j].o);
     if (g_tracing) for (uint32_t i = 0; i < nw; i++) {   // the refused draw (bisection): every descriptor it is given
