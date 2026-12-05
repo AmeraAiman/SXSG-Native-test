@@ -463,7 +463,7 @@ static void cbuf_desc(int st, const vkshader_t *s, const dmsv_bind *b, VkDescrip
 // first build gave them: the fence it names is the same for the whole submission. Not for compute (its driver segment holds the dispatch size and its storage
 // buffers are marked written), nor for a shader that reads handles or addresses from uniform buffer memory (that memory changes under the same bindings).
 // DM_VK_X_NOSETMEMO=1 (live): always collected. DM_VK_X_SETVERIFY=1 (live): one hit in 64 is collected anyway and compared, [RED] on a difference
-enum { MEMO_CB = 16, MEMO_REFS = 48, MEMO_BUCKETS = 64, MEMO_WAYS = 4 };
+enum { MEMO_CB = 16, MEMO_REFS = 48, MEMO_BUCKETS = 64, MEMO_WAYS = 8 };
 enum { REF_TEX_SLOT = 1, REF_SAMP_SLOT = 2, REF_IMG_SLOT = 3, REF_SBUF_SLOT = 4 };
 typedef struct {
     vkshader_t *s;
@@ -897,7 +897,8 @@ static VkDescriptorSet stage_set(int st, vkshader_t *s, uint32_t *dofs, VkDescri
     if (memo) {
         unsigned bk = memo_bucket(s);
         int slot = -1;
-        for (int w_i = 0; w_i < MEMO_WAYS; w_i++) if (g_smemo[st][bk][w_i].s == s) { slot = w_i; break; }
+        for (int w_i = 0; w_i < MEMO_WAYS; w_i++) if (g_smemo[st][bk][w_i].s == s && g_smemo[st][bk][w_i].h == h) { slot = w_i; break; }
+        if (slot < 0) for (int w_i = 0; w_i < MEMO_WAYS; w_i++) if (!g_smemo[st][bk][w_i].s) { slot = w_i; break; }
         if (slot < 0) slot = (int)(g_smemo_next[st][bk]++ & (MEMO_WAYS - 1));
         set_memo_t *m = &g_smemo[st][bk][slot];   // (set_memo_ok: at most MEMO_CB constant buffers)
         if (g_prof_on && m->s && m->s != s) {

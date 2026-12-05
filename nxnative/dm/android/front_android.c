@@ -290,14 +290,14 @@ static void graphics_diagnostics_start(void) {
 }
 static const int TARGET_FPS[] = {0, 30, 60, 120};
 static _Atomic int g_set_render_scale = 2; // 0=0.50x, 1=0.75x, 2=1.00x of the selected internal resolution
-static _Atomic int g_set_resolution = 1; // 0=1080p, 1=720p, 2=540p, 3=480p, 4=360p
+static _Atomic int g_set_resolution = 1; // 0=1080p, 1=720p, 2=540p, 3=480p, 4=360p, 5=900p
 static _Atomic int g_set_driver = 0;       // 0=System, 1=the Turnip library packaged in this APK
 static _Atomic int g_set_fsr;
 static _Atomic int g_turnip_allowed;
 static long sxsg_cpu_max_mhz(void);
 static char g_turnip_driver[128];          // captured from env.txt before a System selection clears DM_VK_DRIVER
-static const int GAME_RENDER_WIDTHS[5] = {1920, 1280, 960, 854, 640};
-static const int GAME_RENDER_HEIGHTS[5] = {1080, 720, 540, 480, 360};
+static const int GAME_RENDER_WIDTHS[6] = {1920, 1280, 960, 854, 640, 1600};
+static const int GAME_RENDER_HEIGHTS[6] = {1080, 720, 540, 480, 360, 900};
 static const char *const RENDER_SCALE_VALUES[3] = {"0.50", "0.75", "1.00"};
 static int turnip_supported_device(void) {
     char value[PROP_VALUE_MAX] = {0};
@@ -326,7 +326,7 @@ static void graphics_driver_apply(int use_turnip) {
 }
 static void graphics_settings_apply(int apply_live) {
     int ri = atomic_load(&g_set_resolution), si = atomic_load(&g_set_render_scale);
-    if (ri < 0 || ri >= 5) ri = 0;
+    if (ri < 0 || ri >= 6) ri = 0;
     if (si < 0 || si >= 3) si = 2;
     float scale = si == 0 ? 0.50f : si == 1 ? 0.75f : 1.00f;
     int width = ((int)(GAME_RENDER_WIDTHS[ri] * scale + 0.5f)) & ~1;
@@ -407,7 +407,7 @@ static void settings_load(void) {
         }
         else if (sscanf(line, "driver=%d", &v) == 1) driver_setting = v != 0;
         else if (sscanf(line, "fsr=%d", &v) == 1) fsr_setting = v < 0 ? 0 : v > 2 ? 2 : v;
-        else if (sscanf(line, "resolution=%d", &v) == 1 && v >= 0 && v < 5) atomic_store(&g_set_resolution, v);
+        else if (sscanf(line, "resolution=%d", &v) == 1 && v >= 0 && v < 6) atomic_store(&g_set_resolution, v);
         else if (sscanf(line, "opacity=%d", &v) == 1) atomic_store(&g_set_opacity, v < OV_OPACITY_MIN ? OV_OPACITY_MIN : v > OV_OPACITY_MAX ? OV_OPACITY_MAX : v);
         else if (sscanf(line, "grid=%d", &v) == 1) atomic_store(&g_set_grid, v != 0);
         else if (sscanf(line, "labels=%d", &v) == 1) atomic_store(&g_set_labels, v != 0);
@@ -1051,7 +1051,7 @@ static void menu_do(int item) {
             settings_save();
         }
     }
-    else if (item == OVM_MODE) { atomic_store(&g_set_resolution, (atomic_load(&g_set_resolution) + 1) % 5); graphics_settings_apply(1); settings_save(); }
+    else if (item == OVM_MODE) { static const int next_res[6] = {5, 2, 3, 4, 0, 1}; int cur = atomic_load(&g_set_resolution); atomic_store(&g_set_resolution, next_res[(cur >= 0 && cur < 6) ? cur : 0]); graphics_settings_apply(1); settings_save(); }
     else if (item == OVM_PAD) { atomic_store(&g_set_labels, !pad_labels()); settings_save(); }   // at once (pad_labels)
     else if (item == OVM_SCHEME) { atomic_store(&g_set_scheme, (atomic_load(&g_set_scheme) + 1) % 3); settings_save(); }
     else if (item == OVM_TAB) { menu_tab(atomic_load(&g_menu_tab) + 1); return; }
@@ -1913,16 +1913,18 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
               setenv("DM_SVC_SPIN", low_clock ? "0" : "1", 0);
               setenv("DM_SVC_SPIN_US", low_clock ? "0" : "8", 0);
           } else {
-              // Shadow Generations: 30 worker threads — disable SVC busy-spin and map thread QoS by priority to cut CPU heat.
+              // Shadow Generations: 30 worker threads — disable SVC busy-spin, map thread QoS by priority, and keep off 4+ GHz prime cores.
               setenv("DM_SVC_SPIN", "0", 0);
               setenv("DM_SVC_SPIN_US", "0", 0);
               setenv("DM_QOS_MAP", "1", 0);
+              setenv("DM_PIN_GUEST", "perf", 0);
           }
-          LOG("SXSG CPU max %ld MHz (%s): spin=%s/%s qos_map=%s lrz=%s cb_draws=%s pq_max=%s turbo=%s motion=%s shake=%s",
+          LOG("SXSG CPU max %ld MHz (%s): spin=%s/%s qos_map=%s pin_guest=%s lrz=%s cb_draws=%s pq_max=%s turbo=%s motion=%s shake=%s",
               max_mhz, low_clock ? "mid/low" : "flagship",
               getenv("DM_SVC_SPIN") ? getenv("DM_SVC_SPIN") : "1",
               getenv("DM_SVC_SPIN_US") ? getenv("DM_SVC_SPIN_US") : "0",
               getenv("DM_QOS_MAP") ? getenv("DM_QOS_MAP") : "0",
+              getenv("DM_PIN_GUEST") ? getenv("DM_PIN_GUEST") : "0",
               getenv("DM_VK_LRZ_TOUCH") ? getenv("DM_VK_LRZ_TOUCH") : "1",
               getenv("DM_VK_CB_DRAWS") ? getenv("DM_VK_CB_DRAWS") : "128",
               getenv("DM_VK_PQ_MAX") ? getenv("DM_VK_PQ_MAX") : "4",

@@ -553,7 +553,7 @@ static void cv_button(const ov_canvas *cv, const float b[4], const char *l, int 
 // its height, about 2.7 mm on a 6.7" phone and 3.6 mm on the 8.8" tablet) and smaller only when the widest row would not fit beside its control
 static const char *const OVM_LABELS[OVM_N] = {[OVM_OVERLAY] = "Show gamepad", [OVM_OPACITY] = "Opacity", [OVM_EDIT] = "Edit layout", [OVM_RUMBLE] = "Rumble", [OVM_PAD] = "Face buttons", [OVM_SCHEME] = "Control style", [OVM_FPS] = "Show FPS", [OVM_MODE] = "Resolution (restart)", [OVM_EXPORT] = "Export save", [OVM_IMPORT] = "Import save", [OVM_AUDIO] = "Audio output", [OVM_SCALE] = "3D scale (restart)", [OVM_DRIVER] = "Vulkan driver (restart)", [OVM_TARGET] = "FPS target", [OVM_FSR] = "FSR", [OVM_DIAGNOSTICS] = "Diagnostics", [OVM_RESUME] = "Resume", [OVM_TAB] = ""};
 static const char *const OVM_BUTTONS[OVM_N] = {[OVM_EDIT] = "Edit", [OVM_EXPORT] = "Export", [OVM_IMPORT] = "Import", [OVM_AUDIO] = "Select"};   // the rows that are a button: its word
-static const char *const OVM_RESOLUTIONS[5] = {"1080p", "720p", "540p", "480p", "360p"};
+static const char *const OVM_RESOLUTIONS[6] = {"1080p", "720p", "540p", "480p", "360p", "900p"};
 static const char *const OVM_SCALES[3] = {"0.50x", "0.75x", "1.00x"};
 static const char *const OVM_DRIVERS[2] = {"System", "Turnip"};
 static const char *const OVM_PADS[2] = {"Position", "Label"};   // a controller's face buttons (front_android.c pad_labels)
@@ -606,7 +606,7 @@ static void ov_menu_panel(const ov_canvas *cv, int st) {
             cv_button(cv, b, val, 0, 0);
         } else if (it == OVM_MODE) {
             int ri = (st >> OVM_RESOLUTION_SHIFT) & 7;
-            if (ri > 4) ri = 0;
+            if (ri > 5) ri = 0;
             const char *val = OVM_RESOLUTIONS[ri];
             float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.30f, bw, rh * 0.60f};
             cv_button(cv, b, val, 0, 0);

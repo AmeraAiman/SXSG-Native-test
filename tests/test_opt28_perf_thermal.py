@@ -629,7 +629,7 @@ class TestOpt28SxsgDefaults(unittest.TestCase):
         jni_src = (ROOT / 'nxnative/dm/android/nsp_extract_jni.c').read_text(encoding='utf-8')
         self.assertNotIn('DM_GPU_TURBO=0', jni_src)
         desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
-        self.assertIn('enum { MEMO_CB = 16, MEMO_REFS = 48, MEMO_BUCKETS = 64, MEMO_WAYS = 4 };', desc_src)
+        self.assertIn('enum { MEMO_CB = 16, MEMO_REFS = 48, MEMO_BUCKETS = 64, MEMO_WAYS = 8 };', desc_src)
         core_src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
         self.assertIn('vk_sxs_tile_sg_pin', core_src)
         self.assertNotIn('0x06010800u', core_src)
@@ -955,6 +955,105 @@ int main(void) {
         self.assertIn('DM_VK_COMPUTE_WARM_ALL', xfb_src)
         self.assertIn('dm_android_thermal_status', xfb_src)
         self.assertIn('g_cpipe_l1[CPIPE_L1]', xfb_src)
+
+    def test_opt34_fp16_nan_safe_ops(self):
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        src = SHADER_SRC.read_text(encoding='utf-8')
+        fp16_code = csrc.between(src, 'static int spv_fp16_safe_glsl(', 'static vkshader_t *vk_shader_q(')
+        harness = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+''' + fp16_code + r'''
+static uint32_t *emit(uint32_t *p, uint16_t op, const uint32_t *ops, uint32_t nops) {
+    *p++ = ((nops + 1u) << 16) | op;
+    if (nops) memcpy(p, ops, nops * 4u);
+    return p + nops;
+}
+
+int main(void) {
+    (void)spv_fp16_relax_ex;
+    setenv("DM_VK_FP16", "1", 1);
+    uint32_t buf[512];
+    uint32_t *p = buf;
+    *p++ = 0x07230203u; *p++ = 0x00010300u; *p++ = 0; *p++ = 40; *p++ = 0;
+    const uint32_t glsl_name[4] = {0x4c534c47u, 0x6474732eu, 0x3035342eu, 0u}; // "GLSL.std.450"
+    p = emit(p, 11, (uint32_t[]){1, glsl_name[0], glsl_name[1], glsl_name[2], glsl_name[3]}, 5); // id 1 = GLSL.std.450
+    p = emit(p, 22, (uint32_t[]){2, 32}, 2);              // id 2 = float
+    p = emit(p, 23, (uint32_t[]){3, 2, 4}, 3);            // id 3 = vec4
+    p = emit(p, 43, (uint32_t[]){2, 4, 0x3f800000u}, 3);  // id 4 = 1.0f
+    p = emit(p, 44, (uint32_t[]){3, 5, 4, 4, 4, 4}, 6);   // id 5 = vec4(1.0)
+    p = emit(p, 32, (uint32_t[]){6, 3, 3}, 3);            // ptr Output vec4
+    p = emit(p, 19, (uint32_t[]){7}, 1);                  // void
+    p = emit(p, 33, (uint32_t[]){8, 7}, 2);               // void()
+    p = emit(p, 59, (uint32_t[]){6, 9, 3}, 3);            // Output var
+    p = emit(p, 54, (uint32_t[]){7, 10, 0, 8}, 4);        // main()
+    p = emit(p, 248, (uint32_t[]){11}, 1);
+    p = emit(p, 136, (uint32_t[]){3, 20, 5, 5}, 4);       // 20 = OpFDiv (must stay FP32)
+    p = emit(p, 12, (uint32_t[]){3, 21, 1, 26, 5, 5}, 6); // 21 = Pow (must stay FP32)
+    p = emit(p, 12, (uint32_t[]){3, 22, 1, 29, 5}, 5);    // 22 = Exp2 (must stay FP32)
+    p = emit(p, 12, (uint32_t[]){3, 23, 1, 31, 5}, 5);    // 23 = Sqrt (must stay FP32)
+    p = emit(p, 12, (uint32_t[]){3, 24, 1, 32, 5}, 5);    // 24 = InverseSqrt (must stay FP32)
+    p = emit(p, 12, (uint32_t[]){3, 25, 1, 69, 5}, 5);    // 25 = Normalize (must stay FP32)
+    p = emit(p, 133, (uint32_t[]){3, 26, 5, 5}, 4);       // 26 = OpFMul (safe -> FP16)
+    p = emit(p, 12, (uint32_t[]){3, 27, 1, 50, 26, 5, 5}, 7); // 27 = Fma (safe -> FP16)
+    p = emit(p, 62, (uint32_t[]){9, 27}, 2);
+    p = emit(p, 253, NULL, 0);
+    p = emit(p, 56, NULL, 0);
+
+    uint32_t nw = (uint32_t)(p - buf);
+    uint32_t *w = malloc((size_t)nw * 4u);
+    memcpy(w, buf, (size_t)nw * 4u);
+    uint32_t *out = spv_fp16_relax(w, &nw);
+
+    int rel[40] = {0};
+    for (uint32_t i = 5; i < nw;) {
+        uint32_t n = out[i] >> 16, op = out[i] & 0xffff;
+        if (op == 71 && n >= 3 && out[i + 2] == 0 && out[i + 1] < 40) rel[out[i + 1]] = 1;
+        i += n;
+    }
+    for (int id = 20; id <= 25; id++) assert(!rel[id]);
+    assert(rel[26] && rel[27]);
+    free(out);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt34_fp16_') as tmp:
+            c = Path(tmp) / 'fp16.c'
+            exe = Path(tmp) / 'fp16'
+            c.write_text(harness, encoding='utf-8')
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_opt34_cache_abi_pin_guest_memo8_and_900p(self):
+        pcache_src = (ROOT / 'nxnative/dm/android/gfx_vk_pipeline_cache.inc').read_text(encoding='utf-8')
+        perf_src = (ROOT / 'nxnative/dm/android/perf_android.c').read_text(encoding='utf-8')
+        hle_src = (ROOT / 'nxnative/dm/host/hle_thread.c').read_text(encoding='utf-8')
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        pres_src = (ROOT / 'nxnative/dm/android/gfx_vk_present.c').read_text(encoding='utf-8')
+        loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
+        desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
+
+        self.assertIn('PCACHE_ABI=2', pcache_src)
+        self.assertIn('void dm_perf_guest_thread(void)', perf_src)
+        self.assertIn('dm_perf_guest_thread()', hle_src)
+        self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', front_src)
+
+        self.assertIn('MEMO_WAYS = 8', desc_src)
+        self.assertIn('g_smemo[st][bk][w_i].h == h', desc_src)
+
+        self.assertIn('was[24]', loader_src)
+        self.assertIn('1600', loader_src)
+        self.assertIn('900', loader_src)
+        self.assertIn('1600', front_src)
+        self.assertIn('"900p"', pres_src)
 
 
 if __name__ == '__main__':

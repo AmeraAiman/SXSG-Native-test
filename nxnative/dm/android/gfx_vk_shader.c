@@ -503,9 +503,11 @@ static int spv_is_fsq_vs(const uint32_t *w, uint32_t nw, uint32_t in_locs, uint3
     return !pos_bad && wrote_xy == 3;
 }
 static int spv_fp16_safe_glsl(uint32_t eo) {
-    return eo == 4 || eo == 6 || eo == 26 || eo == 27 || eo == 28 || eo == 29 || eo == 30 ||
-           eo == 31 || eo == 32 || eo == 37 || eo == 40 || eo == 43 || eo == 46 || eo == 48 ||
-           eo == 49 || eo == 50 || eo == 66 || eo == 69 || eo == 71 || eo == 79 || eo == 80 || eo == 81;
+    // Exclude transcendental/division ops (Pow, Exp, Log, Exp2, Log2, Sqrt,
+    // InverseSqrt, Length, Normalize, Reflect) whose intermediate values overflow
+    // FP16 (>65504 in HDR explosions) or underflow near zero into NaN/Inf.
+    return eo == 4 || eo == 6 || eo == 37 || eo == 40 || eo == 43 || eo == 46 || eo == 48 ||
+           eo == 49 || eo == 50 || eo == 79 || eo == 80 || eo == 81;
 }
 static void spv_fp16_op_range(uint32_t op, uint32_t n, uint32_t *lo, uint32_t *hi, uint32_t *step) {
     *step = 1u;
@@ -640,7 +642,7 @@ static uint32_t *spv_fp16_relax_ex(uint32_t *w, uint32_t *nw_io, int is_cs) {
                 uint8_t psc = ptr < bound ? ptr_sc[ptr] : 0;
                 if (!psc && rt && rt < bound) psc = ptr_sc[rt];
                 if (res < bound && !(tag[res] & 4) &&
-                    ((is_cs && (psc == 5u || psc == 13u || psc == 255u)) ||
+                    ((is_cs && (psc == 5u || psc == 255u)) ||
                      (ptr < bound && (tag[ptr] & 4)) || (rt && rt < bound && (tag[rt] & 4)))) {
                     tag[res] |= 4; changed = 1;
                 }
@@ -682,7 +684,7 @@ static uint32_t *spv_fp16_relax_ex(uint32_t *w, uint32_t *nw_io, int is_cs) {
     for (uint32_t k = 0; k < ni; k++) {
         uint32_t i = ioff[k], n = w[i] >> 16, op = w[i] & 0xffff;
         if (n >= 4 && w[i + 1] < bound && w[i + 2] < bound && (tag[w[i + 1]] & 1)) {
-            int ok = (op == 127 || op == 129 || op == 131 || op == 133 || op == 136 || op == 142 || op == 148) ||
+            int ok = (op == 127 || op == 129 || op == 131 || op == 133 || op == 142 || op == 148) ||
                      (op == 12 && n >= 5 && glsl_ext && w[i + 3] == glsl_ext && spv_fp16_safe_glsl(w[i + 4]));
             if (ok && !(tag[w[i + 2]] & (2 | 4 | 8))) tag[w[i + 2]] |= 16;
         }

@@ -604,7 +604,7 @@ static void map_image(module_t *m, const char *dir) {
 // setting is an engine patch, not just a presentation-rate request. Restrict every write to
 // the exact NSO builds and expected instruction words observed in the game's 1.0.0/1.0.1
 // FPSLocker patches and our extracted modules. Unknown updates are left untouched.
-typedef struct { module_t *m; uint32_t off, want; uint32_t was[16]; } game_code_word;
+typedef struct { module_t *m; uint32_t off, want; uint32_t was[24]; } game_code_word;
 static int game_code_word_ok(const game_code_word *w) {
     if (!w->m || (uint64_t)w->off + 4 > w->m->text_end) return 0;
     uint32_t cur; memcpy(&cur, w->m->base + w->off, sizeof cur);
@@ -916,8 +916,8 @@ void dm_game_fps_patch(int fps) {
 // These render-target dimension instructions were checked against the 1.0.0 NSOs
 // and the earlier launcher patch implementation. Keep this separate from swapchain
 // sizing: it changes the guest's internal view dimensions.
-static const int sxsg_render_heights[] = {1080, 720, 540, 480, 360};
-static const int sxsg_render_widths[]  = {1920, 1280, 960, 854, 640};
+static const int sxsg_render_heights[] = {1080, 720, 540, 480, 360, 900};
+static const int sxsg_render_widths[]  = {1920, 1280, 960, 854, 640, 1600};
 static const float sxsg_render_scales[] = {0.50f, 0.75f, 1.00f};
 static const uint32_t shadow_render_offsets[] = {0x178b194, 0x178b198, 0x17e70d8, 0x17e70dc, 0x124d36c, 0x124d370};
 static const uint32_t shadow_render_stock[]   = {0x2a0303f9, 0x2a0203fa, 0xb94002b5, 0xb9400294, 0x2a0203f3, 0x2a0103f4};
