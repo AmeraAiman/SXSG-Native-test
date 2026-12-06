@@ -245,6 +245,7 @@ static int prepare_draw(int prim, int indexed) {
     if (g_order_pending) { g_order_pending = 0; g_order_check = S.pass_open == 1; }   // an order-only barrier kept the pass open: decided below, once the draw's images are known
     if (!begin_pass()) { g_vkst.skip_rt++; return 0; }
     try_fast_load(prim, indexed, var);
+    try_drop_unused_depth();
     if (!pass_commit()) { g_vkst.skip_rt++; return 0; }
     if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) g_tracing = 1;
     uint64_t t0 = tick();
@@ -254,7 +255,10 @@ static int prepare_draw(int prim, int indexed) {
     uint64_t fast_um[3] = {0}, fast_im[3] = {0}; int have_sets = 0;
     VkDescriptorSetLayout dsl[5] = {0}; int nsets = 0; VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline p = VK_NULL_HANDLE; uint32_t nbind = 0; uint8_t binds[17]; uint32_t rd_flag = (uint32_t)S.rast_discard;
-    if (!g_tracing && !g_var_now && !g_x_listpasses && !g_x_logfs && !g_ubolog_key && !g_x_nflat && !S.sh[2] && !g_fdz && !g_order_check && g_texbind_on == 0 &&
+    vkimg_t *pfast_dim = (S.daspect & VK_IMAGE_ASPECT_DEPTH_BIT) ? P_att[8].im : NULL;
+    int pfast_fdz_active = g_fdz && pfast_dim && !S.rast_discard && S.sh[1] &&
+        (S.sh[1]->depth_repl || (pfast_dim->fdz_frame && g_tex_frame + 1 - pfast_dim->fdz_frame <= 2));
+    if (!g_tracing && !g_var_now && !g_x_listpasses && !g_x_logfs && !g_ubolog_key && !g_x_nflat && !S.sh[2] && !pfast_fdz_active && !g_order_check && g_texbind_on == 0 &&
         g_pfast.pipe && g_pfast.epoch == g_set_epoch && g_pfast.pipe_gen == g_pipe_gen && g_pfast.prim == prim && g_pfast.indexed == indexed) {
         uint64_t t1d = tick();
         int f_rd = g_pfast.raster_discard;
@@ -427,7 +431,7 @@ static int prepare_draw(int prim, int indexed) {
     nbind = k.nbind;
     for (uint32_t i = 0; i < nbind; i++) binds[i] = (uint8_t)k.bind[i].binding;
     rd_flag = k.raster_discard;
-    if (!g_tracing && !var && !S.sh[2] && !g_fdz) {
+    if (!g_tracing && !var && !S.sh[2] && !pfast_fdz_active) {
         g_pfast.pipe_gen = g_pipe_gen; g_pfast.epoch = g_set_epoch; g_pfast.prim = prim; g_pfast.indexed = indexed;
         memcpy(g_pfast.um, k.um, sizeof g_pfast.um); memcpy(g_pfast.im, k.im, sizeof g_pfast.im);
         g_pfast.pipe = p; g_pfast.layout = layout; g_pfast.nsets = nsets;

@@ -260,6 +260,14 @@ static int cas_allow_easu(void) {
     }
     return allow;
 }
+static int cas_want_easu(int cw, int ch, int dw, int dh) {
+    if (!cas_allow_easu()) return 0;
+    // Low preset skips 12-tap EASU in favor of fast 5-tap RCAS to cut present GPU heat & bandwidth.
+    const char *q = getenv("DM_SXS_QUALITY");
+    if (q && !strcmp(q, "low")) return 0;
+    // Skip heavy 12-tap EASU when resolution scaling is near 1:1 (<= 15% upscale).
+    return (int64_t)dw * 100 > (int64_t)cw * 115 || (int64_t)dh * 100 > (int64_t)ch * 115;
+}
 static int cas_setup(void) {
     if (!g_cas.dsl) {
         VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
@@ -1202,7 +1210,7 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
                                         borders ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, {.color = {{0, 0, 0, 1}}}};
         VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, out_ext}, 1, 0, 1, &ca, NULL, NULL};
         float sharp = cas_sharp();
-        int fsr_idx = sharp <= 0.0f ? 0 : ((cw < dw || ch < dh) && cas_allow_easu()) ? 2 : 1;
+        int fsr_idx = sharp <= 0.0f ? 0 : cas_want_easu(cw, ch, dw, dh) ? 2 : 1;
         float fsr_mode = (float)fsr_idx;
         float rot_flag = direct_rot ? (g_pre == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? 1.0f : -1.0f) : 0.0f;
         if (V.has_dynrender) {

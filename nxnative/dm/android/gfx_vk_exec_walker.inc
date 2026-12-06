@@ -93,14 +93,16 @@ void mtl_exec(const uint8_t *p) {   // timed at the top level only (OP_CALL nest
     if (!--depth) __atomic_add_fetch(&g_vkst.ns_exec, tnow() - t0, __ATOMIC_RELAXED);
 }
 static void exec_ops(const uint8_t *p) {
+    const uint8_t *prev_next = g_exec_next_op;
     for (;;) {
         op_hdr h; memcpy(&h, p, sizeof h);
         if (h.op < 64) g_sub_ops[h.op]++;
+        g_exec_next_op = (h.op == OP_END || h.op == OP_JUMP) ? NULL : (p + h.size);
         static uint64_t skip = ~0ull; if (skip == ~0ull) { skip = 0; const char *e = getenv("DM_VK_SKIP_OPS"); for (const char *q = e; q && *q;) { char *n; long v = strtol(q, &n, 10); if (n == q) break; if (v > 0 && v < 64) skip |= 1ull << v; q = *n ? n + 1 : n; } }   // debugging: record ops not replayed
         if (h.op < 64 && h.op > 3 && (skip >> h.op & 1)) { p += h.size; continue; }
         const uint8_t *a = p + 8;
         switch (h.op) {
-        case OP_END: return;
+        case OP_END: g_exec_next_op = prev_next; return;
         case OP_BEGIN: break;
         case OP_JUMP: { const uint8_t *t; memcpy(&t, a, 8); p = t; continue; }
         case OP_CALL: { uint64_t t; memcpy(&t, a, 8); exec_ops((const uint8_t *)(uintptr_t)t); break; }
@@ -131,7 +133,7 @@ static void exec_ops(const uint8_t *p) {
             case 2: { chmask_st mask; memcpy(&mask, s->bytes, sizeof mask); if (S.chmask.mask != mask.mask) { bind_chmask(mask.mask); g_pipe_gen++; } break; }
             case 3: if (memcmp(&S.ms, s->bytes, sizeof S.ms)) { memcpy(&S.ms, s->bytes, sizeof S.ms); g_pipe_gen++; } break;
             case 4: if (memcmp(&S.poly, s->bytes, sizeof S.poly)) { memcpy(&S.poly, s->bytes, sizeof S.poly); g_pipe_gen++; } break;
-            case 5: if (memcmp(&S.ds, s->bytes, sizeof S.ds)) { memcpy(&S.ds, s->bytes, sizeof S.ds); g_pipe_gen++; } break;
+            case 5: if (memcmp(&S.ds, s->bytes, sizeof S.ds)) { memcpy(&S.ds, s->bytes, sizeof S.ds); g_pipe_gen++; if (S.pass_open == 1 && P_dep_detached && (S.ds.dt || S.ds.dw || S.ds.st)) vk_end_pass(); } break;
             }
             break; }
         case OP_BIND_VATTR: { const p_bind_vattr *v = (const p_bind_vattr *)a; uint32_t nw[16] = {0}; for (int i = 0; i < v->n && v->first + i < 16; i++) nw[v->first + i] = v->st[i];
@@ -162,7 +164,7 @@ static void exec_ops(const uint8_t *p) {
             int32_t bits = *(const int32_t *)a;
             if (g_x_listpasses) VKLOG("    barrier %#x%s", bits, g_order_keep && S.pass_open == 1 && !(bits & ~0x7) ? " (order only: decided at the next draw)" : "");
             if (g_order_keep && S.pass_open == 1 && !(bits & ~0x7)) { g_order_pending = 1; break; }   // (g_order_keep)
-            vk_end_pass(); vk_img_barrier_dedup(vk_cmd()); g_order_pending = 0; break; }
+            vk_end_pass(); vk_img_barrier_nvn(vk_cmd(), bits); g_order_pending = 0; break; }
         case OP_SET_TEX_POOL: case OP_SET_SAMP_POOL: {   // bound handles were rebased when recorded (hle_nvn.c bind_handles); handles read from memory are rebased by these (mem_handle)
             const p_set_pool *sp = (const p_set_pool *)a; int base = sp->pool ? nvn_dpool_base(sp->pool, h.op == OP_SET_TEX_POOL) : 0;
             if (h.op == OP_SET_TEX_POOL) g_pool_tex_base = base; else g_pool_samp_base = base;

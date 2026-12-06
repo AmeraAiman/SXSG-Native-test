@@ -1007,7 +1007,7 @@ int main(void) {
         loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
         desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
 
-        self.assertIn('PCACHE_ABI=6', pcache_src)
+        self.assertIn('PCACHE_ABI=7', pcache_src)
         self.assertIn('void dm_perf_guest_thread(void)', perf_src)
         self.assertIn('dm_perf_guest_thread()', hle_src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', front_src)
@@ -1288,6 +1288,164 @@ class TestOpt39QualityAndDescriptorCache(unittest.TestCase):
         for off, want in so_expected.items():
             got = struct.unpack_from('<I', so_data, off)[0]
             self.assertEqual(got, want, f'Sonic +{off:#x}: {got:#x} != {want:#x}')
+
+
+class TestOpt40DeepOptimizations(unittest.TestCase):
+    def test_opt40_vulkan_tbdr_pass_and_cache_sources(self):
+        core_src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
+        passes_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_passes.inc').read_text(encoding='utf-8')
+        walk_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_walker.inc').read_text(encoding='utf-8')
+        draws_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_draws.inc').read_text(encoding='utf-8')
+        perf_src = PERF_SRC.read_text(encoding='utf-8')
+        tsv_src = (ROOT / 'nxnative/dm/settings.tsv').read_text(encoding='utf-8')
+
+        # 1. OP_BARRIER narrow barrier preservation
+        self.assertIn('void vk_img_barrier_nvn(VkCommandBuffer cb, int32_t bits)', core_src)
+        self.assertIn('vk_img_barrier_nvn(vk_cmd(), bits);', walk_src)
+
+        # 2. 0-draw fast clear without loading uncleared MRT attachments
+        self.assertIn('DM_VK_FAST_CLEAR', passes_src)
+        self.assertIn('fast_clear_empty_pass()', passes_src)
+        self.assertIn('vkCmdClearColorImage(', passes_src)
+        self.assertIn('vkCmdClearDepthStencilImage(', passes_src)
+
+        # 3. Unused depth detachment via bounded command lookahead
+        self.assertIn('DM_VK_DROP_UNUSED_DEP', passes_src)
+        self.assertIn('pass_depth_unused_ahead()', passes_src)
+        self.assertIn('static void try_drop_unused_depth(void)', passes_src)
+        self.assertIn('try_drop_unused_depth();', draws_src)
+        self.assertIn('if (S.pass_open == 1 && P_dep_detached && (S.ds.dt || S.ds.dw || S.ds.st)) vk_end_pass();', walk_src)
+        self.assertIn('if (S.pass_open == 1 && P_dep_detached) vk_end_pass();', passes_src)
+
+        # 4. Live g_pfast pipeline fast-path
+        self.assertIn('int pfast_fdz_active =', draws_src)
+        self.assertIn('!pfast_fdz_active', draws_src)
+        self.assertNotIn('!S.sh[2] && !g_fdz', draws_src)
+
+        # 5. Multi-SoC non-Prime cluster affinity
+        self.assertIn('int three_cluster = (!all_big && hi >= 2800 && hi > lo);', perf_src)
+        self.assertIn('int perf_mid = perf && !perf_lo && nmid >= 2;', perf_src)
+
+        # 6. Registered switches
+        self.assertIn('DM_ADPF_THERM_DAMP', tsv_src)
+        self.assertIn('DM_VK_DROP_UNUSED_DEP', tsv_src)
+        self.assertIn('DM_VK_FAST_CLEAR', tsv_src)
+
+    def test_opt40_subgroup64_cas_gating_and_thermal_adpf(self):
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        core_src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
+        pres_src = (ROOT / 'nxnative/dm/android/gfx_vk_present.c').read_text(encoding='utf-8')
+        perf_src = PERF_SRC.read_text(encoding='utf-8')
+
+        sg_fn = csrc.between(core_src, 'const void *vk_sxs_tile_sg_pin(', '// ---------------- memory pools ----------------')
+        easu_allow = csrc.between(pres_src, 'static int cas_gpu_allow_easu(', 'static int cas_setup(')
+        policy = csrc.between(perf_src, 'static const int64_t STEPS[]', '// The frame\'s replay')
+        hint_fn = csrc.between(perf_src, 'static void hint_report(', '// The frames\' time on screen')
+
+        harness = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define DM_GAME_PROGRAM_ID 0x01005EA01C0FC000ull
+#define LOG(...) do { if (0) printf(__VA_ARGS__); } while (0)
+#define VKLOG(...) do { if (0) printf(__VA_ARGS__); } while (0)
+typedef int32_t VkResult;
+typedef uint32_t VkFlags;
+typedef VkFlags VkShaderStageFlags;
+typedef enum { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO = 1000225000 } VkStructureType;
+#define VK_SHADER_STAGE_COMPUTE_BIT 0x20u
+typedef struct { VkStructureType sType; void *pNext; uint32_t requiredSubgroupSize; } VkPipelineShaderStageRequiredSubgroupSizeCreateInfo;
+typedef struct { struct { uint32_t vendorID, deviceID; char deviceName[64]; } props;
+    uint32_t sg_size, sg_min, sg_max, sg_maxwgs, sg_pin_stages, sg_control_stages;
+} vkdev_t;
+static vkdev_t V;
+''' + sg_fn + '\n' + easu_allow + r'''
+static int mock_soc = 50, mock_bat = 35, mock_tstat = 0, mock_prog = 0;
+static int64_t mock_now = 10000000000ll, last_rep = 0, last_cpu = 0, last_gpu = 0;
+static int inc_calls = 0;
+typedef struct APerformanceHintSession APerformanceHintSession;
+typedef struct AWorkDuration { int64_t s, tot, cpu, gpu; } AWorkDuration;
+static struct {
+    int (*report)(APerformanceHintSession *, int64_t);
+    int (*report2)(APerformanceHintSession *, AWorkDuration *);
+    void (*wd_start)(AWorkDuration *, int64_t), (*wd_total)(AWorkDuration *, int64_t);
+    void (*wd_cpu)(AWorkDuration *, int64_t), (*wd_gpu)(AWorkDuration *, int64_t);
+    int (*increase)(APerformanceHintSession *, bool, bool, const char *);
+} H;
+static APerformanceHintSession *g_hint = (APerformanceHintSession *)1;
+static AWorkDuration g_wd_obj, *g_wd = &g_wd_obj;
+static int64_t g_hint_target = 8333333ll, g_frame_gpu = 0, g_gpu_mean = 0, g_temp_ts = 10000000000ll;
+static uint64_t g_game_period = 8333333ull;
+static int g_soc_c = 50, g_bat_c = 35, g_therm_status = 0;
+static void dm_android_temps(int *soc, int *bat) { *soc = mock_soc; *bat = mock_bat; }
+static int dm_android_thermal_status(void) { return mock_tstat; }
+static int dm_program_index(void) { return mock_prog; }
+static int shown_late(void) { return 0; }
+static void wd_start(AWorkDuration *d, int64_t v) { d->s = v; }
+static void wd_total(AWorkDuration *d, int64_t v) { d->tot = v; }
+static void wd_cpu(AWorkDuration *d, int64_t v) { d->cpu = v; }
+static void wd_gpu(AWorkDuration *d, int64_t v) { d->gpu = v; }
+static int mock_rep(APerformanceHintSession *s, int64_t v) { (void)s; last_rep = v; return 0; }
+static int mock_rep2(APerformanceHintSession *s, AWorkDuration *d) { (void)s; last_rep = d->tot; last_cpu = d->cpu; last_gpu = d->gpu; return 0; }
+static int mock_inc(APerformanceHintSession *s, bool c, bool g, const char *r) { (void)s; (void)c; (void)g; (void)r; inc_calls++; return 0; }
+''' + csrc.PACING_INCLUDE + policy + '\n' + hint_fn + r'''
+int main(void) {
+    (void)g_hint_target; (void)g_gpu_mean; (void)shown_late; (void)work_p95;
+    unsetenv("DM_FPS_PIN"); unsetenv("DM_THERMAL_PACE");
+    setenv("DM_ADAPTIVE_FPS", "0", 1);
+    game_mode_sync();
+    // 1. Subgroup 64 pinning covers BOTH SSSS and Low/Med non-SSSS 64-invocation shaders on Adreno sg_size==128
+    V.props.vendorID = 0x5143u; V.props.deviceID = 0x06050000u; strcpy(V.props.deviceName, "Adreno (TM) 650");
+    V.sg_size = 128u; V.sg_min = 64u; V.sg_max = 128u; V.sg_maxwgs = 16u;
+    V.sg_control_stages = VK_SHADER_STAGE_COMPUTE_BIT; V.sg_pin_stages = 0;
+    uint32_t wg8x8[3] = {8, 8, 1}, wg64[3] = {64, 1, 1}, wg256[3] = {256, 1, 1};
+    assert(vk_sxs_tile_sg_pin(0x5ccd635944e57d20ull, wg8x8) != NULL); // Low/Med non-SSSS tiled deferred
+    assert(vk_sxs_tile_sg_pin(0x0ac18878bfffc3eaull, wg8x8) != NULL); // High SSSS tiled deferred
+    assert(vk_sxs_tile_sg_pin(0x123456789abcdef0ull, wg64) != NULL);  // any 64x1x1 SXSG compute
+    assert(vk_sxs_tile_sg_pin(0x123456789abcdef0ull, wg256) == NULL); // >64 stays driver choice
+    V.sg_size = 64u;
+    assert(vk_sxs_tile_sg_pin(0x5ccd635944e57d20ull, wg8x8) == NULL); // Adreno 830 untouched
+
+    // 2. cas_want_easu skips 12-tap EASU on Low preset or <= 1.15x upscale, runs on Med/High > 1.15x
+    V.props.deviceID = 0x08030000u; strcpy(V.props.deviceName, "Adreno (TM) 830");
+    setenv("DM_SXS_QUALITY", "high", 1);
+    assert(cas_want_easu(1920, 1080, 1920, 1080) == 0);
+    assert(cas_want_easu(1920, 1080, 2160, 1215) == 0); // <= 1.15x
+    assert(cas_want_easu(1280, 720, 2400, 1080) == 1);  // > 1.15x on High
+    setenv("DM_SXS_QUALITY", "low", 1);
+    assert(cas_want_easu(1280, 720, 2400, 1080) == 0);  // Low preset skips 12-tap EASU
+
+    // 3. ADPF thermal voltage-spike damping caps warm overrun to target and hot to 88% WITHOUT throttling FPS
+    H.report = mock_rep; H.report2 = mock_rep2; H.wd_start = wd_start; H.wd_total = wd_total;
+    H.wd_cpu = wd_cpu; H.wd_gpu = wd_gpu; H.increase = mock_inc;
+    int64_t p120 = 8333333ll;
+    g_soc_c = 78; g_bat_c = 38; g_therm_status = 2; g_frame_gpu = 15000000ll;
+    hint_report(15000000ll, 2000000ll, 0, mock_now, p120);
+    assert(last_rep == p120 && last_gpu == p120);
+    g_soc_c = 87; g_bat_c = 41; g_therm_status = 3; g_frame_gpu = 15000000ll;
+    hint_report(15000000ll, 2000000ll, 0, mock_now, p120);
+    assert(last_rep == p120 * 88 / 100 && last_gpu == p120 * 88 / 100);
+    // Thermal pace stays 0 (no FPS throttling)
+    assert(dm_present_period_adapt((uint64_t)p120) == (uint64_t)p120);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt40_') as tmp:
+            c = Path(tmp) / 'opt40.c'
+            exe = Path(tmp) / 'opt40'
+            c.write_text(harness, encoding='utf-8')
+            csrc.pacing_files(tmp)
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I' + tmp, str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
 
 if __name__ == '__main__':

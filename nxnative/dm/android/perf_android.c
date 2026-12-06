@@ -186,7 +186,10 @@ static void hint_threads_scan(int32_t self) {
     if (secs > 0) {
         int sonic = dm_program_index() == 1;
         long hz = sysconf(_SC_CLK_TCK); double need = (sonic ? 0.08 : 0.15) * secs * (double)(hz > 0 ? hz : 100);
-        int max_extra = sonic ? 7 : 3;
+        static int damp = -1; if (damp < 0) { const char *e = getenv("DM_ADPF_THERM_DAMP"); damp = !(e && !atoi(e)); }
+        int warm_shadow = damp && !sonic && ((g_soc_c > -100 && g_soc_c >= 76) || (g_bat_c > -100 && g_bat_c >= 39) || g_therm_status >= 2);
+        int hot_soc = damp && ((g_soc_c > -100 && g_soc_c >= 86) || (g_bat_c > -100 && g_bat_c >= 43) || g_therm_status >= 3);
+        int max_extra = hot_soc ? (sonic ? 3 : 1) : (warm_shadow ? 1 : (sonic ? 7 : 3));
         for (int k = 0; k < max_extra; k++) {   // Sonic uses 15 worker threads (up to all 8 ADPF slots); Shadow uses 4
             int best = -1; uint64_t bu = 0;
             for (int i = 0; i < nc; i++) {
@@ -227,10 +230,15 @@ void dm_perf_replay_thread(void) {
         if (f) { if (fscanf(f, "%ld", &mhz[c]) != 1) mhz[c] = 0; fclose(f); } mhz[c] /= 1000; if (mhz[c] > hi) hi = mhz[c]; if (mhz[c] && (!lo || mhz[c] < lo)) lo = mhz[c]; }
     if (!hi || hi == lo) { LOG("[perf] DM_PIN_REPLAY: the cores' clocks are unknown or all alike, not pinned"); state = 1; return; }
     int perf_lo = perf && lo >= 3000 && hi > lo;
+    long mid_hi = 0, nmid = 0;
+    if (perf && !perf_lo && hi >= 2800 && hi > lo) {
+        for (long c = 0; c < n; c++) if (mhz[c] > lo && mhz[c] < hi) { nmid++; if (mhz[c] > mid_hi) mid_hi = mhz[c]; }
+    }
+    int perf_mid = perf && !perf_lo && nmid >= 2;
     const char *kind = prime ? "prime" : perf ? "perf" : "big";
-    long shown_mhz = perf_lo ? lo : hi;
+    long shown_mhz = perf_lo ? lo : perf_mid ? mid_hi : hi;
     cpu_set_t set; CPU_ZERO(&set); char l[96]; size_t o = 0; long npinned = 0;
-    for (long c = 0; c < n; c++) if (prime ? mhz[c] == hi : perf_lo ? mhz[c] == lo : mhz[c] > lo) { CPU_SET(c, &set); npinned++; o += snprintf(l + o, sizeof l - o, " %ld", c); }
+    for (long c = 0; c < n; c++) if (prime ? mhz[c] == hi : perf_lo ? mhz[c] == lo : perf_mid ? (mhz[c] > lo && mhz[c] < hi) : mhz[c] > lo) { CPU_SET(c, &set); npinned++; o += snprintf(l + o, sizeof l - o, " %ld", c); }
     if (!prime && n >= 6 && npinned > 0 && npinned <= 2) {
         LOG("[perf] DM_PIN_REPLAY=%s: only %ld fast core(s) on %ld-core SoC; leaving replay thread unpinned", kind, npinned, n);
         state = 1;
@@ -267,13 +275,18 @@ static void guest_pin_init(void) {
         if (mhz[c] > hi) hi = mhz[c];
         if (mhz[c] && (!lo || mhz[c] < lo)) lo = mhz[c];
     }
-    if (!hi || lo < 3000 || hi <= lo) return;
-    cpu_set_t set; CPU_ZERO(&set); char l[96] = ""; size_t o = 0; long npinned = 0;
-    for (long c = 0; c < n; c++) if (mhz[c] == lo) { CPU_SET(c, &set); npinned++; o += snprintf(l + o, sizeof l - o, " %ld", c); }
-    if (npinned < 3) return;
+    int all_big = (lo >= 3000 && hi > lo);
+    int three_cluster = (!all_big && hi >= 2800 && hi > lo);
+    if (!hi || (!all_big && !three_cluster)) return;
+    cpu_set_t set; CPU_ZERO(&set); char l[96] = ""; size_t o = 0; long npinned = 0, pin_max = 0;
+    for (long c = 0; c < n; c++) {
+        int match = all_big ? (mhz[c] == lo) : (mhz[c] > 0 && mhz[c] < hi);
+        if (match) { CPU_SET(c, &set); npinned++; if (mhz[c] > pin_max) pin_max = mhz[c]; o += snprintf(l + o, sizeof l - o, " %ld", c); }
+    }
+    if (npinned < (all_big ? 3 : 4)) return;
     g_guest_cpu_set = set;
     g_guest_pin_ready = 1;
-    LOG("[perf] guest threads pinned to CPUs%s (perf, up to %ld MHz)", l, lo);
+    LOG("[perf] guest threads pinned to CPUs%s (perf, up to %ld MHz)", l, pin_max ? pin_max : lo);
 }
 void dm_perf_guest_thread(void) {
     pthread_once(&g_guest_pin_once, guest_pin_init);
@@ -368,6 +381,22 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
         if (rep_cpu > ccap) rep_cpu = ccap;
         if (rep_w > target) rep_w = target;
     }
+    static int damp = -1;
+    if (damp < 0) { const char *e = getenv("DM_ADPF_THERM_DAMP"); damp = !(e && !atoi(e)); }
+    int warm_soc = (g_soc_c > -100 && g_soc_c >= 76) || (g_bat_c > -100 && g_bat_c >= 39) || g_therm_status >= 2;
+    int hot_soc = (g_soc_c > -100 && g_soc_c >= 86) || (g_bat_c > -100 && g_bat_c >= 43) || g_therm_status >= 3;
+    if (damp && target > 0) {
+        if (hot_soc) {
+            int64_t hcap = target * 88 / 100;
+            if (rep_w > hcap) rep_w = hcap;
+            if (rep_cpu > hcap) rep_cpu = hcap;
+            if (rep_gpu > hcap) rep_gpu = hcap;
+        } else if (warm_soc) {
+            if (rep_w > target) rep_w = target;
+            if (rep_cpu > target) rep_cpu = target;
+            if (rep_gpu > target) rep_gpu = target;
+        }
+    }
     if (H.report2) {
         AWorkDuration *d = g_wd;
         H.wd_start(d, now - rep_w); H.wd_total(d, rep_w); H.wd_cpu(d, rep_cpu); H.wd_gpu(d, rep_gpu);
@@ -386,7 +415,7 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     bool want_cpu = cpu_w > target * 75 / 100;
     bool want_gpu = g_frame_gpu > target * gpu_pct / 100;
     int hot_shadow = !sonic && ((g_soc_c > -100 && g_soc_c >= 78) || (g_bat_c > -100 && g_bat_c >= 40) || g_therm_status >= 2);
-    if (H.increase && !hot_shadow && over >= need_over && now - last > cool_ns && g_therm_status < 3 && (want_cpu || want_gpu)) {
+    if (H.increase && !hot_shadow && !(damp && hot_soc) && over >= need_over && now - last > cool_ns && g_therm_status < 3 && (want_cpu || want_gpu)) {
         last = now; int r = H.increase(g_hint, want_cpu, want_gpu, "frame over its period");
         static int n; if (n++ < 5) LOG("[perf] ADPF load increase signalled (work %.1f ms, GPU %.1f ms, target %.1f ms)%s", w / 1e6, g_frame_gpu / 1e6, target / 1e6, r ? " refused" : "");
     }

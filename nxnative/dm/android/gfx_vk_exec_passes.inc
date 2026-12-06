@@ -2,7 +2,10 @@
 // A pass is begun lazily: begin_pass() only sets it up (pass_open 2), and the first command that must run inside it begins it (pass_commit, pass_open 1).
 // Until then a clear of a whole attachment becomes that attachment's load op, so a tiler clears in tile memory instead of loading the
 // attachment from memory and clearing it with a draw; a pass that is set up and never used is dropped.
-static VkRenderingAttachmentInfo P_ca[8], P_da, P_sa; static VkRenderingInfo P_ri; static int P_cleared, P_cut_touch, P_can_fast_load;
+static VkRenderingAttachmentInfo P_ca[8], P_da, P_sa; static VkRenderingInfo P_ri; static int P_cleared, P_cut_touch, P_can_fast_load, P_dep_detached;
+static const uint8_t *g_exec_next_op;
+static int rt_same(const p_set_rt *r);
+static int pixel_history_busy(void);
 // NVN may bind one subresource in multiple colour slots while masking all but
 // one writer. Separate Vulkan attachments would load/store the same image twice
 // (MK8's full-resolution normals in slots 3/4), which can lose the writer's contents.
@@ -435,13 +438,105 @@ static void bc_draw_back(void) {
         vkCmdCopyBufferToImage(cb, sb, p->img, VK_IMAGE_LAYOUT_GENERAL, 1, &rp); vk_img_barrier_all(cb);
         p->gpu_w = 1; }
 }
+static int fast_clear_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("DM_VK_FAST_CLEAR"); on = !(e && !atoi(e)); }
+    return on;
+}
+static int fast_clear_empty_pass(void) {
+    if (!fast_clear_on() || g_pd_state || g_x_tracepass >= 0 || g_x_listpasses || pixel_history_busy()) return 0;
+    int any_clear = 0, can_direct = 1;
+    for (int i = 0; i < S.ncol && i < 8; i++) {
+        if (!P_ca[i].imageView || P_ca[i].loadOp != VK_ATTACHMENT_LOAD_OP_CLEAR) continue;
+        any_clear = 1;
+        vkimg_t *im = P_att[i].im;
+        if (!im || im == &g_s0_image || im->bc_of || im->samples != VK_SAMPLE_COUNT_1_BIT ||
+            !(im->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+            P_ri.renderArea.offset.x != 0 || P_ri.renderArea.offset.y != 0 ||
+            P_ri.renderArea.extent.width != P_att[i].w || P_ri.renderArea.extent.height != P_att[i].h) {
+            can_direct = 0;
+            break;
+        }
+        if (im->vtype == VK_IMAGE_VIEW_TYPE_3D) {
+            uint32_t lv = S.rt_has_cview[i] && S.rt_cview[i].set_levels ? S.rt_cview[i].base_level : 0;
+            uint32_t ly = S.rt_has_cview[i] && S.rt_cview[i].set_layers ? S.rt_cview[i].min_layer : 0;
+            uint32_t depth = im->d >> lv ? im->d >> lv : 1u;
+            if (ly != 0 || P_att[i].layers < depth) { can_direct = 0; break; }
+        }
+    }
+    int d_clr = (S.daspect & VK_IMAGE_ASPECT_DEPTH_BIT) && P_da.imageView && P_da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR;
+    int s_clr = (S.daspect & VK_IMAGE_ASPECT_STENCIL_BIT) && P_sa.imageView && P_sa.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR;
+    if (d_clr || s_clr) {
+        any_clear = 1;
+        vkimg_t *dim = P_att[8].im;
+        if (!dim || dim->bc_of || dim->samples != VK_SAMPLE_COUNT_1_BIT ||
+            !(dim->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+            P_ri.renderArea.offset.x != 0 || P_ri.renderArea.offset.y != 0 ||
+            P_ri.renderArea.extent.width != P_att[8].w || P_ri.renderArea.extent.height != P_att[8].h) {
+            can_direct = 0;
+        }
+    }
+    if (!any_clear) return 1;
+    if (can_direct) {
+        VkCommandBuffer cb = vk_cmd();
+        if (!g_x_nobar) vk_barrier_transfer_before(cb);
+        for (int i = 0; i < S.ncol && i < 8; i++) {
+            if (!P_ca[i].imageView || P_ca[i].loadOp != VK_ATTACHMENT_LOAD_OP_CLEAR) continue;
+            vkimg_t *im = P_att[i].im;
+            uint32_t lv = S.rt_has_cview[i] && S.rt_cview[i].set_levels ? S.rt_cview[i].base_level : 0;
+            uint32_t ly = S.rt_has_cview[i] && S.rt_cview[i].set_layers ? S.rt_cview[i].min_layer : 0;
+            uint32_t nly = im->vtype == VK_IMAGE_VIEW_TYPE_3D ? 1u : (P_att[i].layers ? P_att[i].layers : 1u);
+            VkImageSubresourceRange rng = {VK_IMAGE_ASPECT_COLOR_BIT, lv, 1u, im->vtype == VK_IMAGE_VIEW_TYPE_3D ? 0u : ly, nly};
+            vkCmdClearColorImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, &P_ca[i].clearValue.color, 1, &rng);
+            im->gpu_w = 1;
+        }
+        if (d_clr || s_clr) {
+            vkimg_t *dim = P_att[8].im;
+            VkImageAspectFlags clr_as = (d_clr ? VK_IMAGE_ASPECT_DEPTH_BIT : 0u) | (s_clr ? VK_IMAGE_ASPECT_STENCIL_BIT : 0u);
+            VkClearDepthStencilValue dsv = {
+                d_clr ? P_da.clearValue.depthStencil.depth : 0.f,
+                s_clr ? P_sa.clearValue.depthStencil.stencil : 0u
+            };
+            uint32_t dlv = S.rt_has_dview && S.rt_dview.set_levels ? S.rt_dview.base_level : 0;
+            uint32_t dly = S.rt_has_dview && S.rt_dview.set_layers ? S.rt_dview.min_layer : 0;
+            uint32_t dnly = P_att[8].layers ? P_att[8].layers : 1u;
+            VkImageSubresourceRange rng = {clr_as, dlv, 1u, dly, dnly};
+            vkCmdClearDepthStencilImage(cb, dim->img, VK_IMAGE_LAYOUT_GENERAL, &dsv, 1, &rng);
+            dim->gpu_w = 1;
+        }
+        vk_barrier_transfer_after(cb);
+        return 1;
+    }
+    for (int i = 0; i < S.ncol && i < 8; i++) {
+        if (P_ca[i].imageView && P_ca[i].loadOp != VK_ATTACHMENT_LOAD_OP_CLEAR) {
+            P_ca[i].imageView = VK_NULL_HANDLE;
+            P_ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            P_ca[i].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            S.cfmt[i] = VK_FORMAT_UNDEFINED;
+            P_att[i].im = NULL;
+        }
+    }
+    while (S.ncol > 0 && !P_ca[S.ncol - 1].imageView) S.ncol--;
+    P_ri.colorAttachmentCount = (uint32_t)S.ncol;
+    if (!d_clr && !s_clr) {
+        P_ri.pDepthAttachment = NULL;
+        P_ri.pStencilAttachment = NULL;
+        S.dfmt = VK_FORMAT_UNDEFINED;
+        S.daspect = 0;
+        P_att[8].im = NULL;
+        P_cut_touch = 0;
+    }
+    return 0;
+}
 void vk_end_pass(void) {
     if (g_x_listpasses && S.pass_open == 1) { Dl_info di; void *ra = __builtin_return_address(0); uintptr_t base = dladdr((void *)vk_end_pass, &di) ? (uintptr_t)di.dli_fbase : 0; VKLOG("    ended from %#llx (%llu draws)", (unsigned long long)((uintptr_t)ra - base), (unsigned long long)g_pass_draws); list_reads("it"); }   // (DM_VK_TRACE_PASS=-2: who ends each pass)
-    if (S.pass_open == 2 && P_cleared) (void)pass_commit();   // only clears: the pass still runs, for its load ops
+    if (S.pass_open == 2 && P_cleared) {
+        if (!fast_clear_empty_pass()) (void)pass_commit();   // only clears: fast-clear or pass on cleared attachments
+    }
     if (S.pass_open == 1) { if (S.rp_pass) vkCmdEndRenderPass(vk_cmd()); else vkCmdEndRendering(vk_cmd()); vk_barrier_gfx_pass_end_ex(vk_cmd(), g_pass_wmem || g_tf_in_pass); bc_draw_back(); void vk_pass_ts(int end, uint32_t w, uint32_t h, uint32_t fmt, uint32_t draws, uint64_t vs, uint64_t fs, uint64_t cs); vk_pass_ts(1, S.pass_w, S.pass_h, (uint32_t)S.cfmt[0], (uint32_t)g_pass_draws | (g_pass_draws ? (uint32_t)((g_pass_bb[2] - g_pass_bb[0]) & 0xffff) << 16 : 0), S.sh[0] ? S.sh[0]->key : 0, S.sh[1] ? S.sh[1]->key : 0, 0);  pass_dump(); if (g_x_tracepass >= 0 && g_sub_pass - 1 == g_x_tracepass) { setenv("DM_VK_TRACE_PASS", "-1", 1); g_x_tracepass = -1; } }
     if (S.pass_open == 1 && g_lin_back && g_pass_draws) lin_back();
     if (S.pass_open == 1) crumb_mark(0);
-    S.pass_open = 0; P_cut_touch = 0; S.bound_pipe = VK_NULL_HANDLE; g_tf_in_pass = 0;
+    S.pass_open = 0; P_cleared = 0; P_cut_touch = 0; P_dep_detached = 0; S.bound_pipe = VK_NULL_HANDLE; g_tf_in_pass = 0;
 }
 // a pass end before something that reads or writes pool memory other than through a uniform binding (copies, fills, dispatches, buffer ↔ texture
 // copies, the submission's end): the deferred uniform updates land first (draws read them through their shadows, so ordinary pass ends keep them)
@@ -668,7 +763,7 @@ static int begin_pass(void) {
     P_cut_touch = cut_touch;   // deferred with the pass barrier into pass_commit() so empty/skipped passes emit zero stalls
     if (g_x_depth) { da.loadOp = sa.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; da.storeOp = sa.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; }
     if (g_x_color) for (int i = 0; i < ncol; i++) ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    P_da = da; P_sa = sa; P_cleared = 0; P_can_fast_load = !psplit && !g_x_color && !g_x_depth;
+    P_da = da; P_sa = sa; P_cleared = 0; P_dep_detached = 0; P_can_fast_load = !psplit && !g_x_color && !g_x_depth;
     P_ri = (VkRenderingInfo){VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {w, h}}, layers, 0, (uint32_t)ncol, P_ca,
                              (S.daspect & VK_IMAGE_ASPECT_DEPTH_BIT) ? &P_da : NULL, (S.daspect & VK_IMAGE_ASPECT_STENCIL_BIT) ? &P_sa : NULL};
     S.pass_open = 2; S.pass_w = w; S.pass_h = h; S.samples = samples; S.ncol = ncol; S.bound_pipe = VK_NULL_HANDLE;
@@ -765,6 +860,7 @@ static void clear_color(const p_clear_color *c) {
     if (r.rect.extent.width && r.rect.extent.height) vkCmdClearAttachments(vk_cmd(), 1, &a, 1, &r);
 }
 static void clear_ds(const p_clear_ds *c) {
+    if (S.pass_open == 1 && P_dep_detached) vk_end_pass();
     if (!begin_pass() || !S.daspect) return;
     // Diagnostic only: test whether bad colour depends on data surviving a frame's depth clear.
     if (g_x_depth_clear_color && c->depth_mask && S.ncol && S.cfmt[0] == VK_FORMAT_B10G11R11_UFLOAT_PACK32) { p_clear_color z = {0}; z.mask = 0xf; clear_color(&z); }
@@ -781,5 +877,79 @@ static void clear_ds(const p_clear_ds *c) {
     }
     if (!pass_commit()) return;
     if (r.rect.extent.width && r.rect.extent.height) vkCmdClearAttachments(vk_cmd(), 1, &a, 1, &r);
+}
+static int drop_unused_dep_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("DM_VK_DROP_UNUSED_DEP"); on = !(e && !atoi(e)); }
+    return on;
+}
+static int pass_depth_unused_ahead(void) {
+    if (!drop_unused_dep_on() || !g_exec_next_op || S.ncol <= 0 || !S.daspect || !P_att[8].im) return 0;
+    if (g_pd_state || pixel_history_busy() || g_x_listpasses || g_x_tracepass >= 0) return 0;
+    if (P_da.loadOp != VK_ATTACHMENT_LOAD_OP_LOAD || (P_sa.imageView && P_sa.loadOp != VK_ATTACHMENT_LOAD_OP_LOAD)) return 0;
+    if (S.ds.dt || S.ds.dw || S.ds.st) return 0;
+    int has_col = 0;
+    for (int i = 0; i < S.ncol && i < 8; i++) if (P_ca[i].imageView) { has_col = 1; break; }
+    if (!has_col) return 0;
+    ds_st ds = S.ds;
+    const uint8_t *q = g_exec_next_op;
+    for (int step = 0; step < 128; step++) {
+        op_hdr h; memcpy(&h, q, sizeof h);
+        if (h.size < 8) return 0;
+        const uint8_t *a = q + 8;
+        switch (h.op) {
+        case OP_BIND_STATE: {
+            const p_bind_state *bs = (const p_bind_state *)a;
+            if (bs->kind == 5) memcpy(&ds, bs->bytes, sizeof ds);
+            break;
+        }
+        case OP_DRAW:
+        case OP_DRAW_IDX:
+        case OP_DRAW_TF:
+            if (ds.dt || ds.dw || ds.st) return 0;
+            break;
+        case OP_CLEAR_DS:
+            return 0;
+        case OP_SET_RT:
+            if (!g_x_nokeep && rt_same((const p_set_rt *)a)) break;
+            return 1;
+        case OP_BARRIER: {
+            int32_t bits = *(const int32_t *)a;
+            if (g_order_keep && !(bits & ~0x7)) break;
+            return 1;
+        }
+        case OP_END:
+        case OP_DISPATCH:
+        case OP_COPY_B2B:
+        case OP_COPY_B2T:
+        case OP_COPY_T2B:
+        case OP_COPY_T2T:
+        case OP_CLEAR_TEX:
+        case OP_CLEAR_BUF:
+        case OP_SIGNAL_EVENT:
+        case OP_REPORT_COUNTER:
+        case OP_FENCE_SYNC:
+            return 1;
+        case OP_JUMP:
+        case OP_CALL:
+        case OP_RENDER_COND:
+            return 0;
+        default:
+            break;
+        }
+        q += h.size;
+    }
+    return 0;
+}
+static void try_drop_unused_depth(void) {
+    if (S.pass_open != 2 || !pass_depth_unused_ahead()) return;
+    P_ri.pDepthAttachment = NULL;
+    P_ri.pStencilAttachment = NULL;
+    S.dfmt = VK_FORMAT_UNDEFINED;
+    S.daspect = 0;
+    P_att[8].im = NULL;
+    P_cut_touch = 0;
+    P_dep_detached = 1;
+    g_pipe_gen++;
 }
 

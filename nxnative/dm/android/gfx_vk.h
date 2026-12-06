@@ -162,6 +162,7 @@ VkBufferView vk_dummy_tbuf(int storage);
 void vk_end_pass_land(void);   // vk_end_pass, then the deferred uniform updates land (before copies, dispatches, the submission's end)
 void vk_img_barrier_all(VkCommandBuffer cb);   // version 1: one global memory barrier (all images stay in GENERAL)
 void vk_img_barrier_dedup(VkCommandBuffer cb);
+void vk_img_barrier_nvn(VkCommandBuffer cb, int32_t bits);
 void vk_img_barrier_pass(VkCommandBuffer cb);
 void vk_barrier_gfx_pass_end(VkCommandBuffer cb);
 void vk_barrier_gfx_pass_end_ex(VkCommandBuffer cb, int wmem);

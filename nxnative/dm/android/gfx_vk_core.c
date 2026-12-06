@@ -389,26 +389,26 @@ const void *vk_sg_pin(VkShaderStageFlagBits stage, const uint32_t *local) {
 }
 const void *vk_sxs_tile_sg_pin(uint64_t key, const uint32_t *local) {
     // Qualcomm Adreno GPUs reporting subgroupSize 128 (range 64-128, e.g. Adreno 618/650/730) can run
-    // 64-invocation (8x8) ballot shaders as half-active 128-lane waves; pin these two Shadow tiled
-    // deferred shaders to 64 lanes across Adreno devices while keeping Adreno 830 (sg_size 64) untouched.
-    // DM_SXS_TILE_SUBGROUP=0 restores the driver choice.
-    if ((DM_GAME_PROGRAM_ID & ~0xfffull) != 0x01005EA01C0FC000ull ||
-        (key != 0x0ac18878bfffc3eaull && key != 0xb8615fe92535c6faull)) return NULL;
+    // 64-invocation workgroups (both 8x8 tiled deferred shaders and 64x1x1/1x1x64 passes across Low/Medium/High)
+    // as half-active 128-lane waves; pin all 64-invocation compute shaders to 64 lanes across Adreno devices
+    // while keeping Adreno 830 (sg_size 64) untouched. DM_SXS_TILE_SUBGROUP=0 restores the driver choice.
+    if ((DM_GAME_PROGRAM_ID & ~0xfffull) != 0x01005EA01C0FC000ull || !local) return NULL;
+    uint64_t inv = (uint64_t)local[0] * (uint64_t)local[1] * (uint64_t)local[2];
+    if (inv != 64ull) return NULL;
     const char *e = getenv("DM_SXS_TILE_SUBGROUP");
     if (e && strcmp(e, "auto") && strcmp(e, "1") && strcmp(e, "64")) return NULL;
     const char *global_pin = getenv("DM_VK_SUBGROUP_PIN");
     if (V.props.vendorID != 0x5143u || V.sg_size != 128u ||
         V.sg_min > 64u || V.sg_max < 64u || !(V.sg_control_stages & VK_SHADER_STAGE_COMPUTE_BIT) ||
-        (global_pin && atoi(global_pin) != 0) || (V.sg_pin_stages & VK_SHADER_STAGE_COMPUTE_BIT) || !local ||
-        local[0] != 8u || local[1] != 8u || local[2] != 1u ||
-        (uint64_t)local[0] * local[1] * local[2] > 64ull * V.sg_maxwgs) return NULL;
+        (global_pin && atoi(global_pin) != 0) || (V.sg_pin_stages & VK_SHADER_STAGE_COMPUTE_BIT) ||
+        inv > 64ull * V.sg_maxwgs) return NULL;
     static const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo pin = {
         VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO, NULL, 64u
     };
     static int logged;
     if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
-        VKLOG("SXSG tiled deferred shader %016llx: required subgroup 64 for 8x8 workgroups (Adreno GPU %#x reported subgroupSize %u; DM_SXS_TILE_SUBGROUP=0 disables)",
-              (unsigned long long)key, V.props.deviceID, V.sg_size);
+        VKLOG("SXSG 64-invocation compute shader %016llx (%ux%ux%u): required subgroup 64 (Adreno GPU %#x reported subgroupSize %u; DM_SXS_TILE_SUBGROUP=0 disables)",
+              (unsigned long long)key, local[0], local[1], local[2], V.props.deviceID, V.sg_size);
     return &pin;
 }
 
@@ -1724,6 +1724,18 @@ void vk_img_barrier_lrz(VkCommandBuffer cb, int write) {
 }
 void vk_img_barrier_dedup(VkCommandBuffer cb) {
     if (cb == tl_bar_cb && tl_bar_state == 1) return;
+    vk_img_barrier_all(cb);
+}
+void vk_img_barrier_nvn(VkCommandBuffer cb, int32_t bits) {
+    if (!narrow_bar_on()) { vk_img_barrier_dedup(cb); return; }
+    if (cb == tl_bar_cb && tl_bar_state == 1) return;
+    if (cb == tl_bar_cb && tl_bar_state >= 2 && tl_bar_state <= 5) {
+        // NVN ORDER_INDIRECT_DATA (0x08), INVALIDATE_SHADER (0x20), or INVALIDATE_TEXTURE (0x40)
+        // after a clean graphics pass upgrades to state 2 (ALL_GRAPHICS narrow barrier) so
+        // indirect/storage/uniform reads stay ordered without a full ALL_COMMANDS pipeline drain.
+        if (tl_bar_state == 3 && (bits & (0x08 | 0x20 | 0x40))) tl_bar_state = 2;
+        return;
+    }
     vk_img_barrier_all(cb);
 }
 void vk_barrier_compute_before(VkCommandBuffer cb, int indirect) {
