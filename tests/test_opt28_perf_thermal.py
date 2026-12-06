@@ -574,13 +574,14 @@ int main(void) {
 class TestOpt28SxsgDefaults(unittest.TestCase):
     def test_front_android_sxsg_defaults(self):
         src = FRONT_SRC.read_text(encoding='utf-8')
-        self.assertIn('if (low_clock) setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
+        self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
         self.assertIn('setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);', src)
         self.assertIn('setenv("DM_VK_SETSPLIT", "1", 0);', src)
-        self.assertIn('setenv("DM_VK_CB_DRAWS", "0", 0);', src)
+        self.assertIn('setenv("DM_VK_CB_DRAWS", "256", 0);', src)
         self.assertIn('setenv("DM_GPU_TURBO", low_clock ? "auto" : "off", 0);', src)
         self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', src)
-        self.assertIn('setenv("DM_VK_FP16_CS", "1", 0);', src)
+        self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', src)
+        self.assertIn('setenv("DM_VK_PQ_MAX", "2", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_AO", "1", 0);', src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', src)
@@ -1007,7 +1008,7 @@ int main(void) {
         loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
         desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
 
-        self.assertIn('PCACHE_ABI=8', pcache_src)
+        self.assertIn('PCACHE_ABI=9', pcache_src)
         self.assertIn('void dm_perf_guest_thread(void)', perf_src)
         self.assertIn('dm_perf_guest_thread()', hle_src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', front_src)
@@ -1086,11 +1087,11 @@ int main(void) {
     m->size = 0x23f0000u;
     m->text_end = 0x23f0000u;
 
-    // 1. Shadow 3-tier presets (Low=0, Medium=1, High=2); ping-pong jobs
-    //    (0x170a37c, 0x1701348, 0x170dc78, 0x171a4d0, 0x171a4e8, 0x1702c20, 0x1701df0, 0x1726e20)
+    // 1. Shadow 3-tier presets (Low=0, Medium=1, High=2); PostEffectPipelineJob children
+    //    (0x16fa398, 0x16f7ff8, 0x16fe014, 0x170a37c, 0x1701348, 0x170dc78, 0x171a4d0, 0x171a4e8, 0x1702c20, 0x1701df0, 0x1726e20)
     //    must stay untouched so Low/Medium never ghost a static background frame.
     struct { uint32_t off, low, med, high; } sh_cases[] = {
-        {0x16fa398u, 0x2a1f03e1u, 0x1a9f07e1u, 0x1a9f07e1u}, // BloomJob::UpdateEnable
+        {0x16fa86cu, 0x1e2703ebu, 0xbd40070bu, 0xbd40070bu}, // BloomJob::Execute bloomScale = 0.0f
         {0x16fc234u, 0x2a1f03e9u, 0x39400129u, 0x39400129u}, // Tonemap FxBloomParameter->enable
         {0x16dcec8u, 0x2a1f03e8u, 0x39400128u, 0x39400128u}, // CombineJob FxBloomParameter->enable
         {0x16d4cc8u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u}, // DeferredShadingJob enable_ssss
@@ -1099,7 +1100,11 @@ int main(void) {
         {0x17182bcu, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002a8u}, // SSAOJob valid-bit guard
         {0x16d4cd4u, 0x2a1f03f3u, 0x2a1f03f3u, 0x39402013u}, // DeferredShadingJob enable_ao read
         {0x16d5078u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400d08u}, // DeferredShadingJob SSAO type==11 read
+        {0x16ef578u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39402008u}, // SSAO consumer enable
         {0x1706f8cu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // RLRJob::UpdateEnable
+        {0x1695ac4u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002c8u}, // RLR UBO enable #1
+        {0x1695af4u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002c8u}, // RLR UBO enable #2
+        {0x16ef554u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39402008u}, // RLR consumer enable
         {0x1283338u, 0x2a1f03e1u, 0x1a9f07e1u, 0x1a9f07e1u}, // PlanarReflection
         {0x16cde34u, 0x2a1f03e9u, 0x394892a9u, 0x394892a9u}, // CloudShadowJob
         {0x16f2f84u, 0x2a1f03e8u, 0x394002a8u, 0x394002a8u}, // OcclusionCapsule #1
@@ -1111,13 +1116,14 @@ int main(void) {
         {0x166d448u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // VolumetricShadow UpdateEnable
         {0x1699810u, 0x2a1f03e9u, 0x2a1f03e9u, 0x39400109u}, // VolumetricShadow scatter #1
         {0x1699820u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u}, // VolumetricShadow scatter #2
-        {0x16f7ff8u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // DOF2Job
-        {0x16fe014u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // DirectionalRadialBlurJob
-        {0x17389a4u, 0xb24002b5u, 0xb24006b5u, 0xb2400eb5u}, // Shadow cascades mask (1/2/4)
+        {0x17389a4u, 0xb24002b5u, 0xb24006b5u, 0xb2400eb5u}, // Shadow cascades mask (0/2/4)
         {0x1738998u, 0x92400135u, 0x92400535u, 0x92400d35u},
         {0x1738960u, 0x52800029u, 0x52800049u, 0x52800089u},
         {0x1738964u, 0x7100051fu, 0x7100091fu, 0x7100111fu},
         {0x1738a40u, 0xaa1f03e2u, 0xaa1503e2u, 0xaa1503e2u}, // ShadowMapRenderJob cascade mask arg (0 on Low)
+        {0x173c7bcu, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // ShadowModelRenderJob enable
+        {0x173138cu, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // ShadowCacheModelRenderJob enable
+        {0x172ee6cu, 0x2a1f03e8u, 0x3941b108u, 0x3941b108u}, // CachedShadowMapRenderJob enable
         {0x128f044u, 0xf2c02008u, 0xf2c04008u, 0xf2c08008u}, // Shadow size 256/512/1024
         {0x128f04cu, 0x52802008u, 0x52804008u, 0x52808008u},
         {0x0520740u, 0x52802016u, 0x52804016u, 0x52808016u},
@@ -1132,6 +1138,7 @@ int main(void) {
     size_t nsh = sizeof sh_cases / sizeof sh_cases[0];
     for (size_t i = 0; i < nsh; i++) wr32(m, sh_cases[i].off, sh_cases[i].high);
     struct { uint32_t off, val; } untouched[] = {
+        {0x16fa398u, 0x1a9f07e1u}, {0x16f7ff8u, 0x1a9f07e1u}, {0x16fe014u, 0x1a9f07e1u},
         {0x170a37cu, 0x1a9f07e1u}, {0x1701348u, 0x39400108u}, {0x170dc78u, 0x39400108u},
         {0x171a4d0u, 0x394002a8u}, {0x171a4e8u, 0x394002a8u},
         {0x1702c20u, 0x1a9f07e1u}, {0x1701df0u, 0x1a9f07e1u}, {0x1726e20u, 0x1a9f07e1u},
@@ -1269,18 +1276,19 @@ class TestOpt39QualityAndDescriptorCache(unittest.TestCase):
 
         sh_data = shadow_bin.read_bytes()
         sh_expected = {
-            0x16fa398: 0x1a9f07e1, 0x16fc234: 0x39400129, 0x16dcec8: 0x39400128,
+            0x16fa86c: 0xbd40070b, 0x16fc234: 0x39400129, 0x16dcec8: 0x39400128,
             0x16d4cc8: 0x39400108, 0x16d5b2c: 0x39408108,
             0x17182ac: 0x1a9f07e1, 0x17182bc: 0x394002a8,
-            0x16d4cd4: 0x39402013, 0x16d5078: 0x39400d08,
-            0x1706f8c: 0x1a9f07e1, 0x1283338: 0x1a9f07e1,
+            0x16d4cd4: 0x39402013, 0x16d5078: 0x39400d08, 0x16ef578: 0x39402008,
+            0x1706f8c: 0x1a9f07e1, 0x1695ac4: 0x394002c8, 0x1695af4: 0x394002c8, 0x16ef554: 0x39402008,
+            0x1283338: 0x1a9f07e1,
             0x16cde34: 0x394892a9, 0x16f2f84: 0x394002a8, 0x16f2fa0: 0x394002a8,
             0x16e7148: 0xb4001748, 0x1694828: 0x39400348, 0x1694e5c: 0x3940b348,
             0x16ecc38: 0x394002a8,
             0x166d448: 0x1a9f07e1, 0x1699810: 0x39400109, 0x1699820: 0x39400108,
-            0x16f7ff8: 0x1a9f07e1, 0x16fe014: 0x1a9f07e1,
             0x17389a4: 0xb2400eb5, 0x1738998: 0x92400d35,
             0x1738960: 0x52800089, 0x1738964: 0x7100111f, 0x1738a40: 0xaa1503e2,
+            0x173c7bc: 0x39400509, 0x173138c: 0x39400509, 0x172ee6c: 0x3941b108,
             0x128f044: 0xf2c08008, 0x128f04c: 0x52808008,
             0x0520740: 0x52808016, 0x0520748: 0xf2c08015,
             0x0520684: 0xf9400268, 0x0520688: 0xb9400a69,
@@ -1307,18 +1315,20 @@ class TestOpt40DeepOptimizations(unittest.TestCase):
         perf_src = PERF_SRC.read_text(encoding='utf-8')
         tsv_src = (ROOT / 'nxnative/dm/settings.tsv').read_text(encoding='utf-8')
 
-        # 1. OP_BARRIER narrow barrier preservation
+        # 1. OP_BARRIER stays safe dedup in walker (reverted from narrow nvn in opt43 for ARK Act 1)
         self.assertIn('void vk_img_barrier_nvn(VkCommandBuffer cb, int32_t bits)', core_src)
-        self.assertIn('vk_img_barrier_nvn(vk_cmd(), bits);', walk_src)
+        self.assertIn('vk_img_barrier_dedup(vk_cmd());', walk_src)
 
-        # 2. 0-draw fast clear without loading uncleared MRT attachments
+        # 2. 0-draw fast clear (opt-in default 0 in opt43 for ARK Act 1)
         self.assertIn('DM_VK_FAST_CLEAR', passes_src)
+        self.assertIn('if (on < 0) { const char *e = getenv("DM_VK_FAST_CLEAR"); on = e && atoi(e) != 0; }', passes_src)
         self.assertIn('fast_clear_empty_pass()', passes_src)
         self.assertIn('vkCmdClearColorImage(', passes_src)
         self.assertIn('vkCmdClearDepthStencilImage(', passes_src)
 
-        # 3. Unused depth detachment via bounded command lookahead
+        # 3. Unused depth detachment (opt-in default 0 in opt43 for ARK Act 1)
         self.assertIn('DM_VK_DROP_UNUSED_DEP', passes_src)
+        self.assertIn('if (on < 0) { const char *e = getenv("DM_VK_DROP_UNUSED_DEP"); on = e && atoi(e) != 0; }', passes_src)
         self.assertIn('pass_depth_unused_ahead()', passes_src)
         self.assertIn('static void try_drop_unused_depth(void)', passes_src)
         self.assertIn('try_drop_unused_depth();', draws_src)

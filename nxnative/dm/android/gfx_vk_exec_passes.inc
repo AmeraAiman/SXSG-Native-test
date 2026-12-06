@@ -440,7 +440,7 @@ static void bc_draw_back(void) {
 }
 static int fast_clear_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("DM_VK_FAST_CLEAR"); on = !(e && !atoi(e)); }
+    if (on < 0) { const char *e = getenv("DM_VK_FAST_CLEAR"); on = e && atoi(e) != 0; }
     return on;
 }
 static int fast_clear_empty_pass(void) {
@@ -880,7 +880,7 @@ static void clear_ds(const p_clear_ds *c) {
 }
 static int drop_unused_dep_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("DM_VK_DROP_UNUSED_DEP"); on = !(e && !atoi(e)); }
+    if (on < 0) { const char *e = getenv("DM_VK_DROP_UNUSED_DEP"); on = e && atoi(e) != 0; }
     return on;
 }
 static int pass_depth_unused_ahead(void) {

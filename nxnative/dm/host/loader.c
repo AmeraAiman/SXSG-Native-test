@@ -613,7 +613,7 @@ static int game_code_word_ok(const game_code_word *w) {
     return 0;
 }
 static int game_code_apply_words(game_code_word *w, unsigned n, int fps) {
-    uint8_t *pages[48]; unsigned np = 0;
+    uint8_t *pages[64]; unsigned np = 0;
     if (!n) return 0;
     for (unsigned i = 0; i < n; i++) {
         if (!game_code_word_ok(&w[i])) {
@@ -1027,25 +1027,28 @@ void dm_game_quality_patch(int preset) {
         return;
     }
     static const char *const names[3] = {"Low", "Medium", "High"};
-    game_code_word words[48] = {0};
+    game_code_word words[56] = {0};
     unsigned n = 0;
     if (shadow) {
-        // 1. Bloom / emissive object glow (Low off, Medium/High on): removes multi-pass HDR bloom pyramid
-        //    and CombineJob bloom composite on Low so rings, lasers, and emissives have no bloom glare on entry-level GPUs.
-        words[n++] = (game_code_word){main, 0x16fa398u, preset == 0 ? 0x2a1f03e1u : 0x1a9f07e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // BloomJob::UpdateEnable
+        // 1. Bloom / emissive object glow (Low off, Medium/High on): keep BloomJob::UpdateEnable stock so
+        //    PostEffectPipelineJob never ghosts; zero bloomScale inside BloomJob and disable Tonemap/CombineJob bloom on Low.
+        words[n++] = (game_code_word){main, 0x16fa86cu, preset == 0 ? 0x1e2703ebu : 0xbd40070bu, {0xbd40070bu, 0x1e2703ebu}}; // BloomJob::Execute bloomScale = 0.0f
         words[n++] = (game_code_word){main, 0x16fc234u, preset == 0 ? 0x2a1f03e9u : 0x39400129u, {0x39400129u, 0x2a1f03e9u}}; // Tonemap FxBloomParameter->enable
         words[n++] = (game_code_word){main, 0x16dcec8u, preset == 0 ? 0x2a1f03e8u : 0x39400128u, {0x39400128u, 0x2a1f03e8u}}; // CombineJob FxBloomParameter->enable
         // 2. Native FxSeparableSSSParameter gating in DeferredShadingJob (Low/Medium off, High stock).
         words[n++] = (game_code_word){main, 0x16d4cc8u, preset == 2 ? 0x39400108u : 0x2a1f03e8u, {0x39400108u, 0x2a1f03e8u}}; // DeferredShadingJob enable_ssss
         words[n++] = (game_code_word){main, 0x16d5b2cu, preset == 2 ? 0x39408108u : 0x2a1f03e8u, {0x39408108u, 0x2a1f03e8u}}; // DeferredShadingJob enable_ssss_trans
-        // 3. Coordinated SSAO disable (Low/Medium off, High stock): disables SSAOJob, clears its valid bit,
-        //    and gates DeferredShadingJob AO reads so an unwritten AO target is never sampled.
+        // 3. Coordinated SSAO disable across all 5 sites (Low/Medium off, High stock).
         words[n++] = (game_code_word){main, 0x17182acu, preset == 2 ? 0x1a9f07e1u : 0x2a1f03e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // SSAOJob::UpdateEnable
         words[n++] = (game_code_word){main, 0x17182bcu, preset == 2 ? 0x394002a8u : 0x2a1f03e8u, {0x394002a8u, 0x2a1f03e8u}}; // SSAOJob valid-bit guard
         words[n++] = (game_code_word){main, 0x16d4cd4u, preset == 2 ? 0x39402013u : 0x2a1f03f3u, {0x39402013u, 0x2a1f03f3u}}; // DeferredShadingJob enable_ao read
         words[n++] = (game_code_word){main, 0x16d5078u, preset == 2 ? 0x39400d08u : 0x2a1f03e8u, {0x39400d08u, 0x2a1f03e8u}}; // DeferredShadingJob SSAO type==11 read
-        // 4. Screen-space reflections (RLRJob): OFF on Low/Medium to trim ARK metallic SSR raymarching, ON on High.
+        words[n++] = (game_code_word){main, 0x16ef578u, preset == 2 ? 0x39402008u : 0x2a1f03e8u, {0x39402008u, 0x2a1f03e8u}}; // SSAO consumer enable
+        // 4. Coordinated screen-space reflections (RLRJob + UBO/consumer sites): OFF on Low/Medium, ON on High.
         words[n++] = (game_code_word){main, 0x1706f8cu, preset == 2 ? 0x1a9f07e1u : 0x2a1f03e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // RLRJob::UpdateEnable
+        words[n++] = (game_code_word){main, 0x1695ac4u, preset == 2 ? 0x394002c8u : 0x2a1f03e8u, {0x394002c8u, 0x2a1f03e8u}}; // RLR UBO enable #1
+        words[n++] = (game_code_word){main, 0x1695af4u, preset == 2 ? 0x394002c8u : 0x2a1f03e8u, {0x394002c8u, 0x2a1f03e8u}}; // RLR UBO enable #2
+        words[n++] = (game_code_word){main, 0x16ef554u, preset == 2 ? 0x39402008u : 0x2a1f03e8u, {0x39402008u, 0x2a1f03e8u}}; // RLR consumer enable
         // 5. Planar reflections, clouds, occlusion capsules, deferred decals, light scattering, and height fog: OFF on Low, ON on Medium/High.
         words[n++] = (game_code_word){main, 0x1283338u, preset == 0 ? 0x2a1f03e1u : 0x1a9f07e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // PlanarReflection SetEnable loop
         words[n++] = (game_code_word){main, 0x16cde34u, preset == 0 ? 0x2a1f03e9u : 0x394892a9u, {0x394892a9u, 0x2a1f03e9u}}; // CloudShadowJob::UpdateEnable
@@ -1054,19 +1057,20 @@ void dm_game_quality_patch(int preset) {
         words[n++] = (game_code_word){main, 0x16e7148u, preset == 0 ? 0x140000bau : 0xb4001748u, {0xb4001748u, 0x140000bau}}; // DeferredDecalJob::Execute skip to 0x16e7430
         words[n++] = (game_code_word){main, 0x1694828u, preset == 0 ? 0x2a1f03e8u : 0x39400348u, {0x39400348u, 0x2a1f03e8u}}; // FxLightScatteringParameter->enable
         words[n++] = (game_code_word){main, 0x1694e5cu, preset == 0 ? 0x2a1f03e8u : 0x3940b348u, {0x3940b348u, 0x2a1f03e8u}}; // FxFogParameter->heightFog.enable (keeps distanceFog intact for White Space)
-        // 6. Safe side-chain jobs (keep PostEffectPipelineJob targets 53/54 ping-pong chain intact: no ScreenBlurJob, HeatHazeJob, ScreenSpaceGodrayJob, SSGIJob).
+        // 6. Safe non-PostEffect side-chain jobs (keep PostEffectPipelineJob children intact: no BloomJob::UpdateEnable, DOF2Job, DirectionalRadialBlurJob, ScreenBlurJob, HeatHazeJob, ScreenSpaceGodrayJob, SSGIJob).
         words[n++] = (game_code_word){main, 0x16ecc38u, preset == 2 ? 0x394002a8u : 0x2a1f03e8u, {0x394002a8u, 0x2a1f03e8u}}; // GodrayJob::UpdateEnable
         words[n++] = (game_code_word){main, 0x166d448u, preset == 2 ? 0x1a9f07e1u : 0x2a1f03e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // VolumetricShadow UpdateEnable
         words[n++] = (game_code_word){main, 0x1699810u, preset == 2 ? 0x39400109u : 0x2a1f03e9u, {0x39400109u, 0x2a1f03e9u}}; // VolumetricShadow scatter #1
         words[n++] = (game_code_word){main, 0x1699820u, preset == 2 ? 0x39400108u : 0x2a1f03e8u, {0x39400108u, 0x2a1f03e8u}}; // VolumetricShadow scatter #2
-        words[n++] = (game_code_word){main, 0x16f7ff8u, preset == 2 ? 0x1a9f07e1u : 0x2a1f03e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // DOF2Job::UpdateEnable
-        words[n++] = (game_code_word){main, 0x16fe014u, preset == 2 ? 0x1a9f07e1u : 0x2a1f03e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // DirectionalRadialBlurJob::UpdateEnable
-        // 7. Shadow map cascades in ShadowMapRenderJob::Execute: 0 after 1.0f clear (Low), 2 (Medium), 4 (High).
+        // 7. All 4 Shadow render jobs: Low OFF live (after 1.0f clear), Medium 2 cascades, High 4 cascades.
         words[n++] = (game_code_word){main, 0x17389a4u, preset == 0 ? 0xb24002b5u : preset == 1 ? 0xb24006b5u : 0xb2400eb5u, {0xb2400eb5u, 0xb24006b5u, 0xb24002b5u}};
         words[n++] = (game_code_word){main, 0x1738998u, preset == 0 ? 0x92400135u : preset == 1 ? 0x92400535u : 0x92400d35u, {0x92400d35u, 0x92400535u, 0x92400135u}};
         words[n++] = (game_code_word){main, 0x1738960u, preset == 0 ? 0x52800029u : preset == 1 ? 0x52800049u : 0x52800089u, {0x52800089u, 0x52800049u, 0x52800029u}};
         words[n++] = (game_code_word){main, 0x1738964u, preset == 0 ? 0x7100051fu : preset == 1 ? 0x7100091fu : 0x7100111fu, {0x7100111fu, 0x7100091fu, 0x7100051fu}};
         words[n++] = (game_code_word){main, 0x1738a40u, preset == 0 ? 0xaa1f03e2u : 0xaa1503e2u, {0xaa1503e2u, 0xaa1f03e2u}}; // ShadowMapRenderJob::Execute cascade mask arg (0 on Low after 1.0f clear)
+        words[n++] = (game_code_word){main, 0x173c7bcu, preset == 0 ? 0x2a1f03e9u : 0x39400509u, {0x39400509u, 0x2a1f03e9u}}; // ShadowModelRenderJob enable
+        words[n++] = (game_code_word){main, 0x173138cu, preset == 0 ? 0x2a1f03e9u : 0x39400509u, {0x39400509u, 0x2a1f03e9u}}; // ShadowCacheModelRenderJob enable
+        words[n++] = (game_code_word){main, 0x172ee6cu, preset == 0 ? 0x2a1f03e8u : 0x3941b108u, {0x3941b108u, 0x2a1f03e8u}}; // CachedShadowMapRenderJob enable
         // 8. Strictly power-of-two shadow map dimensions: 256x256 (Low), 512x512 (Medium), 1024x1024 (High).
         words[n++] = (game_code_word){main, 0x128f044u, preset == 0 ? 0xf2c02008u : preset == 1 ? 0xf2c04008u : 0xf2c08008u, {0xf2c08008u, 0xf2c04008u, 0xf2c02008u}}; // FxRenderTargetSetting ctor width
         words[n++] = (game_code_word){main, 0x128f04cu, preset == 0 ? 0x52802008u : preset == 1 ? 0x52804008u : 0x52808008u, {0x52808008u, 0x52804008u, 0x52802008u}}; // FxRenderTargetSetting ctor height
@@ -1086,7 +1090,7 @@ void dm_game_quality_patch(int preset) {
             preset == 2 ? "on" : "off",
             preset == 0 ? "off" : "on",
             preset == 2 ? "on" : "off",
-            preset == 0 ? "off(clear)" : preset == 1 ? "512x512x2" : "1024x1024x4");
+            preset == 0 ? "off(all4)" : preset == 1 ? "512x512x2" : "1024x1024x4");
     } else {
         // Sonic Generations (main cf18321e): live shadow map size, g_BlurRate motion/boost blur, and g_UseFXAA.
         words[n++] = (game_code_word){main, 0x2282c30u, preset == 0 ? 0x52800029u : preset == 1 ? 0x52800049u : 0xb95fc289u, {0xb95fc289u, 0x52800049u, 0x52800029u}};
