@@ -580,7 +580,7 @@ class TestOpt28SxsgDefaults(unittest.TestCase):
         self.assertIn('setenv("DM_VK_CB_DRAWS", "0", 0);', src)
         self.assertIn('setenv("DM_GPU_TURBO", low_clock ? "auto" : "off", 0);', src)
         self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', src)
-        self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', src)
+        self.assertIn('setenv("DM_VK_FP16_CS", "1", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_AO", "1", 0);', src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', src)
@@ -1007,7 +1007,7 @@ int main(void) {
         loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
         desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
 
-        self.assertIn('PCACHE_ABI=7', pcache_src)
+        self.assertIn('PCACHE_ABI=8', pcache_src)
         self.assertIn('void dm_perf_guest_thread(void)', perf_src)
         self.assertIn('dm_perf_guest_thread()', hle_src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', front_src)
@@ -1092,6 +1092,7 @@ int main(void) {
     struct { uint32_t off, low, med, high; } sh_cases[] = {
         {0x16fa398u, 0x2a1f03e1u, 0x1a9f07e1u, 0x1a9f07e1u}, // BloomJob::UpdateEnable
         {0x16fc234u, 0x2a1f03e9u, 0x39400129u, 0x39400129u}, // Tonemap FxBloomParameter->enable
+        {0x16dcec8u, 0x2a1f03e8u, 0x39400128u, 0x39400128u}, // CombineJob FxBloomParameter->enable
         {0x16d4cc8u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u}, // DeferredShadingJob enable_ssss
         {0x16d5b2cu, 0x2a1f03e8u, 0x2a1f03e8u, 0x39408108u}, // DeferredShadingJob enable_ssss_trans
         {0x17182acu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // SSAOJob::UpdateEnable
@@ -1104,6 +1105,8 @@ int main(void) {
         {0x16f2f84u, 0x2a1f03e8u, 0x394002a8u, 0x394002a8u}, // OcclusionCapsule #1
         {0x16f2fa0u, 0x2a1f03e8u, 0x394002a8u, 0x394002a8u}, // OcclusionCapsule #2
         {0x16e7148u, 0x140000bau, 0xb4001748u, 0xb4001748u}, // DeferredDecalJob skip
+        {0x1694828u, 0x2a1f03e8u, 0x39400348u, 0x39400348u}, // FxLightScatteringParameter->enable
+        {0x1694e5cu, 0x2a1f03e8u, 0x3940b348u, 0x3940b348u}, // FxFogParameter->heightFog.enable
         {0x16ecc38u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002a8u}, // GodrayJob
         {0x166d448u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // VolumetricShadow UpdateEnable
         {0x1699810u, 0x2a1f03e9u, 0x2a1f03e9u, 0x39400109u}, // VolumetricShadow scatter #1
@@ -1114,6 +1117,7 @@ int main(void) {
         {0x1738998u, 0x92400135u, 0x92400535u, 0x92400d35u},
         {0x1738960u, 0x52800029u, 0x52800049u, 0x52800089u},
         {0x1738964u, 0x7100051fu, 0x7100091fu, 0x7100111fu},
+        {0x1738a40u, 0xaa1f03e2u, 0xaa1503e2u, 0xaa1503e2u}, // ShadowMapRenderJob cascade mask arg (0 on Low)
         {0x128f044u, 0xf2c02008u, 0xf2c04008u, 0xf2c08008u}, // Shadow size 256/512/1024
         {0x128f04cu, 0x52802008u, 0x52804008u, 0x52808008u},
         {0x0520740u, 0x52802016u, 0x52804016u, 0x52808016u},
@@ -1265,18 +1269,18 @@ class TestOpt39QualityAndDescriptorCache(unittest.TestCase):
 
         sh_data = shadow_bin.read_bytes()
         sh_expected = {
-            0x16fa398: 0x1a9f07e1, 0x16fc234: 0x39400129,
+            0x16fa398: 0x1a9f07e1, 0x16fc234: 0x39400129, 0x16dcec8: 0x39400128,
             0x16d4cc8: 0x39400108, 0x16d5b2c: 0x39408108,
             0x17182ac: 0x1a9f07e1, 0x17182bc: 0x394002a8,
             0x16d4cd4: 0x39402013, 0x16d5078: 0x39400d08,
             0x1706f8c: 0x1a9f07e1, 0x1283338: 0x1a9f07e1,
             0x16cde34: 0x394892a9, 0x16f2f84: 0x394002a8, 0x16f2fa0: 0x394002a8,
-            0x16e7148: 0xb4001748,
+            0x16e7148: 0xb4001748, 0x1694828: 0x39400348, 0x1694e5c: 0x3940b348,
             0x16ecc38: 0x394002a8,
             0x166d448: 0x1a9f07e1, 0x1699810: 0x39400109, 0x1699820: 0x39400108,
             0x16f7ff8: 0x1a9f07e1, 0x16fe014: 0x1a9f07e1,
             0x17389a4: 0xb2400eb5, 0x1738998: 0x92400d35,
-            0x1738960: 0x52800089, 0x1738964: 0x7100111f,
+            0x1738960: 0x52800089, 0x1738964: 0x7100111f, 0x1738a40: 0xaa1503e2,
             0x128f044: 0xf2c08008, 0x128f04c: 0x52808008,
             0x0520740: 0x52808016, 0x0520748: 0xf2c08015,
             0x0520684: 0xf9400268, 0x0520688: 0xb9400a69,
@@ -1516,10 +1520,12 @@ int main(void) {
     vk_img_barrier_nvn((VkCommandBuffer)1, 0x40);
     assert(tl_bar_state == 1 && g_all_calls == 1);
 
-    // 2. Overlay menu fit across real phone & tablet resolutions with real pixel_font_latin1 widths
-    const float screens[][2] = {{1600, 720}, {2400, 1080}, {2712, 1220}, {3168, 1440}, {2560, 1600}};
+    // 2. Overlay menu fit & readability across real phone & tablet resolutions with real pixel_font_latin1 widths
+    const struct { float w, h; int min_is; } screens[] = {
+        {1600, 720, 2}, {2400, 1080, 3}, {2640, 1216, 4}, {2712, 1220, 4}, {3168, 1440, 4}, {2560, 1600, 4}
+    };
     for (unsigned s = 0; s < sizeof screens / sizeof screens[0]; s++) {
-        float W = screens[s][0], H = screens[s][1];
+        float W = screens[s].w, H = screens[s].h;
         int l = ov_layout_for_size((int)W, (int)H);
         g_ov_s = ov_fit_scale(OV_LAYOUTS[l], W, H, H >= 1440 ? 1.20f : H >= 1080 ? 1.15f : 1.0f);
         float mr[4], r[4];
@@ -1528,8 +1534,8 @@ int main(void) {
         if (pw > W / 2) pw = W / 2;
         float mp[4] = {0, 0, pw, ph};
         ov_menu_rowrect(mp, 0, r);
-        float rh = r[3], rw = r[2], gap = rh * 0.35f, sh = rh * 0.40f, sw = sh * 1.85f;
-        int is = (int)fmaxf(1, roundf(rh * 0.32f / PF_CAP));
+        float rh = r[3], rw = r[2], gap = rh * 0.30f, sh = rh * 0.34f, sw = sh * 1.85f;
+        int is = (int)fmaxf(1, roundf(rh * 0.62f / PF_CAP));
         float need = 0;
         for (; is > 1; is--) {
             need = 0;
@@ -1569,6 +1575,10 @@ int main(void) {
             fprintf(stderr, "%gx%g overflow: need=%.1f > rw=%.1f (is=%d)\n", W, H, need, rw, is);
             return 1;
         }
+        if (is < screens[s].min_is) {
+            fprintf(stderr, "%gx%g menu text too small: is=%d < min_is=%d (rw=%.1f rh=%.1f)\n", W, H, is, screens[s].min_is, rw, rh);
+            return 1;
+        }
     }
     return 0;
 }
@@ -1585,6 +1595,90 @@ int main(void) {
                  str(c), '-lm', '-o', str(exe)],
                 capture_output=True, text=True
             )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
+class TestOpt42ComputeFp16Decoupling(unittest.TestCase):
+    def test_fp16_cs_stays_enabled_when_fragment_fp16_is_zero(self):
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        shader_src = SHADER_SRC.read_text(encoding='utf-8')
+        fp16_code = csrc.between(
+            shader_src,
+            'static int spv_fp16_safe_glsl(',
+            'static vkshader_t *vk_shader_q(',
+        )
+        harness = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+''' + fp16_code + r'''
+
+static uint32_t *emit(uint32_t *p, uint16_t op, const uint32_t *ops, uint32_t nops) {
+    *p++ = ((nops + 1u) << 16) | op;
+    if (nops) memcpy(p, ops, nops * 4u);
+    return p + nops;
+}
+
+int main(void) {
+    (void)spv_fp16_relax;
+    setenv("DM_VK_FP16", "0", 1);
+    setenv("DM_VK_FP16_CS", "1", 1);
+
+    uint32_t buf[512], *p = buf;
+    *p++ = 0x07230203u; *p++ = 0x00010300u; *p++ = 0; *p++ = 32; *p++ = 0;
+    p = emit(p, 71, (uint32_t[]){10, 11, 28}, 3);
+    p = emit(p, 22, (uint32_t[]){1, 32}, 2);
+    p = emit(p, 23, (uint32_t[]){2, 1, 2}, 3);
+    p = emit(p, 32, (uint32_t[]){3, 1, 2}, 3);
+    p = emit(p, 32, (uint32_t[]){4, 13, 2}, 3); // Output (13) for fragment
+    p = emit(p, 19, (uint32_t[]){6}, 1);
+    p = emit(p, 33, (uint32_t[]){8, 6}, 2);
+    p = emit(p, 59, (uint32_t[]){3, 10, 1}, 3);
+    p = emit(p, 59, (uint32_t[]){4, 11, 13}, 3);
+    p = emit(p, 54, (uint32_t[]){6, 7, 0, 8}, 4);
+    p = emit(p, 248, (uint32_t[]){9}, 1);
+    p = emit(p, 88, (uint32_t[]){2, 21, 14, 16}, 4);
+    p = emit(p, 133, (uint32_t[]){2, 22, 21, 21}, 4);
+    p = emit(p, 99, (uint32_t[]){13, 16, 22}, 3);
+    p = emit(p, 253, NULL, 0);
+    p = emit(p, 56, NULL, 0);
+
+    uint32_t nw = (uint32_t)(p - buf);
+    uint32_t *frag = malloc((size_t)nw * 4u);
+    memcpy(frag, buf, (size_t)nw * 4u);
+    uint32_t frag_nw = nw;
+    frag = spv_fp16_relax_ex(frag, &frag_nw, 0);
+    assert(frag_nw == nw); // Fragment stays FP32 when DM_VK_FP16=0
+    free(frag);
+
+    uint32_t *cs = malloc((size_t)nw * 4u);
+    memcpy(cs, buf, (size_t)nw * 4u);
+    uint32_t cs_nw = nw;
+    cs = spv_fp16_relax_ex(cs, &cs_nw, 1);
+    assert(cs_nw > nw); // Compute still relaxes with DM_VK_FP16_CS=1 even when DM_VK_FP16=0
+    int rel22 = 0;
+    for (uint32_t i = 5; i < cs_nw;) {
+        uint32_t n = cs[i] >> 16, op = cs[i] & 0xffff;
+        if (op == 71 && n >= 3 && cs[i + 2] == 0 && cs[i + 1] == 22) rel22 = 1;
+        i += n;
+    }
+    assert(rel22 == 1);
+    free(cs);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt42_fp16_') as tmp:
+            c = Path(tmp) / 'fp16cs.c'
+            exe = Path(tmp) / 'fp16cs'
+            c.write_text(harness, encoding='utf-8')
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             res = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

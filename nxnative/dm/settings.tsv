@@ -220,7 +220,7 @@ DM_SVC_SPIN	bool		debug	live	hle_thread.c	the SVC layer's lock G and guest waits
 DM_SVC_SPIN_US	bool		debug	live	hle_thread.c	how long a guest wait spins before it parks (30)
 DM_SXS_FAST_AO	bool	1	profile	start	gfx_vk_shader.c	Sonic X Shadow Generations: bypass the 261-tap HBAO pixel shaders with a fast (1,1,1,1) early-return
 DM_SXS_FAST_SSSS	bool	1	profile	start	gfx_vk_shader.c gfx_vk_exec.c	Sonic X Shadow Generations: bypass the two expensive SSSS skin-blur passes by combining diffuse+specular directly in tiled deferred compute
-DM_SXS_QUALITY	int	2	profile	live	front_android.c loader.c	Sonic X Shadow Generations: graphics preset (0 = Low, 1 = Medium, 2 = High; preserves ring/laser Bloom, scales shadows & post-FX in both Shadow and Sonic; auto-Low on < 2600 MHz SoCs)
+DM_SXS_QUALITY	int	2	profile	live	front_android.c loader.c	Sonic X Shadow Generations: graphics preset (0 = Low (shadows/bloom/scatter/height-fog/refl/decals/SSAO/SSSS/SSR off), 1 = Medium (512x512x2 shadows, bloom on, SSAO/SSSS/SSR off), 2 = High (stock 1024x1024x4 + all FX); auto-Low on < 2600 MHz SoCs)
 DM_SXS_TILE_SUBGROUP	str	auto	profile	start	gfx_vk_core.c	Auto: require subgroup 64 for Shadow tiled deferred 8x8 compute shaders on Adreno GPUs reporting subgroupSize 128; 0 restores driver choice
 DM_SYMCHECK	str		debug	?	loader.c	
 DM_SYSDATA	str		porter	?	hle_fs.c hle_sdk16.c	the system data folder (firmware titles the porter extracted)

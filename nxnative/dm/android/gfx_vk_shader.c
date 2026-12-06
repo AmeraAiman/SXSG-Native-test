@@ -530,7 +530,7 @@ static uint32_t *spv_fp16_relax_ex(uint32_t *w, uint32_t *nw_io, int is_cs) {
     if (on < 0) { const char *e = getenv("DM_VK_FP16"); on = !(e && !atoi(e)); }
     if (on_cs < 0) { const char *e = getenv("DM_VK_FP16_CS"); on_cs = !(e && !atoi(e)); }
     uint32_t nw = *nw_io;
-    if (!on || (is_cs && !on_cs) || !w || nw < 20 || w[0] != 0x07230203u) return w;
+    if ((is_cs ? !on_cs : !on) || !w || nw < 20 || w[0] != 0x07230203u) return w;
     uint32_t bound = w[3];
     if (!bound || bound > (1u << 20)) return w;
     uint32_t fn = 0, insert_pos = 0, glsl_ext = 0, f32_ty = 0;
