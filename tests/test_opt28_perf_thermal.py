@@ -582,7 +582,7 @@ class TestOpt28SxsgDefaults(unittest.TestCase):
         self.assertIn('setenv("DM_VK_FP16", "1", 0);', src)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_VK_PQ_MAX", "2", 0);', src)
-        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', src)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_YIELD_BACKOFF", "250:300", 0);', src)
         self.assertIn('setenv("DM_SPIN_POLL", "300", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_AO", "1", 0);', src)
@@ -1954,8 +1954,8 @@ class TestOpt47ThermalCoolAndFpsRecovery(unittest.TestCase):
         self.assertIn('"vk async pipe");\n    setpriority(PRIO_PROCESS, 0, 10);', pipe_src)
         self.assertIn('"vk pipe record"); static pkey b[PREC_Q];\n    setpriority(PRIO_PROCESS, 0, 15);', pipe_src)
         self.assertIn('int nt = (!sxsg && nc >= 8 && vk_sys_ram_mb() > 6656) ? 2 : 1;', pipe_src)
-        self.assertIn('80000000', pipe_src)
-        self.assertIn('80000000', xfb_src)
+        self.assertIn('120000000', pipe_src)
+        self.assertIn('120000000', xfb_src)
         self.assertIn('if (spin_polls >= 32 && (spin_polls & 7u) == 0) usleep(50);', nvn_src)
         for name in ('tempwatch', 'padwatch'):
             self.assertIn(f'"{name}"', perf_src)
@@ -2304,7 +2304,7 @@ class TestOpt50AudioHighLightsThermal(unittest.TestCase):
         self.assertIn('setenv("DM_VK_FP16", "1", 0);', sxsg_block)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', sxsg_block)
         self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', sxsg_block)
-        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', sxsg_block)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', sxsg_block)
         self.assertIn('PCACHE_ABI=11', pc_src)
         self.assertIn('g_soc_c >= 76', perf_src)
         self.assertIn('g_bat_c >= 40', perf_src)
@@ -2400,6 +2400,105 @@ int main(void) {
             c.write_text(harness, encoding='utf-8')
             csrc.pacing_files(tmp)
             res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I' + tmp, str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
+class TestOpt53ReleaseArkSwitchThermal(unittest.TestCase):
+    def test_opt53_ark_switch_and_thermal_guards(self):
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        java_src = (ROOT / 'nxnative/dm/android/java/org/nx2a/GameActivity.java').read_text(encoding='utf-8')
+        oe_src = (ROOT / 'nxnative/dm/host/hle_oe.c').read_text(encoding='utf-8')
+        shader_src = (ROOT / 'nxnative/dm/android/gfx_vk_shader.c').read_text(encoding='utf-8')
+        pipe_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_pipelines.inc').read_text(encoding='utf-8')
+        xfb_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_xfb.inc').read_text(encoding='utf-8')
+        pc_src = (ROOT / 'nxnative/dm/android/gfx_vk_pipeline_cache.inc').read_text(encoding='utf-8')
+
+        # 1. ARK cannon fix + High object lights preserved + PCACHE_ABI=11 preserved
+        sxsg_block = csrc.between(front_src, 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)', 'g_program_index =')
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', sxsg_block)
+        self.assertIn('setenv("DM_VK_FP16", "1", 0);', sxsg_block)
+        self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', sxsg_block)
+        self.assertIn('else if (op == 83) { *lo = 3u; *hi = n >= 4u ? 4u : 3u; }', csrc.between(shader_src, 'static void spv_fp16_op_range(', 'static uint32_t *spv_fp16_relax_ex('))
+        self.assertIn('for (int iter = 0; iter < 16; iter++)', csrc.between(shader_src, 'static uint32_t *spv_fp16_relax_ex(', 'static uint32_t *spv_fp16_relax('))
+        self.assertIn('PCACHE_ABI=11', pc_src)
+
+        # 2. Sonic <-> Shadow program switch: Activity transition + launch parameter forwarding
+        self.assertIn('public boolean openCompanionProgram(final int index, final byte[] launchParam, final int prevIndex)', java_src)
+        self.assertIn('Intent.FLAG_ACTIVITY_CLEAR_TASK', java_src)
+        self.assertIn('Intent.FLAG_ACTIVITY_NO_ANIMATION', java_src)
+        self.assertIn('runOnUiThread(task)', java_src)
+        self.assertIn('overridePendingTransition(0, 0);', java_src)
+        self.assertIn('finish();', java_src)
+        self.assertIn('dm_prev_program', java_src)
+        self.assertIn('dm_launch_param', java_src)
+
+        exec_fn = csrc.between(front_src, 'int dm_front_execute_program(', 'static void *host_thread(')
+        self.assertIn('"(I[BI)Z"', exec_fn)
+        self.assertIn('dm_perf_gpu_release();', exec_fn)
+        self.assertIn('usleep(250000);', exec_fn)
+        host_fn = csrc.between(front_src, 'static void *host_thread(', 'static void env_file(')
+        self.assertIn('dm_perf_guest_thread', host_fn)
+
+        oncreate_block = csrc.between(front_src, 'jstring prev_key = ', 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull) {')
+        self.assertIn('dm_prev_program', oncreate_block)
+        self.assertIn('dm_launch_param', oncreate_block)
+        self.assertIn('dm_oe_set_launch_param(', oncreate_block)
+
+        # 3. Softened background prewarm pacing
+        for label, src in (('pipe', pipe_src), ('xfb', xfb_src)):
+            self.assertIn('soc >= 68 || bat >= 38 || ts >= 2', src, label)
+            self.assertIn('soc >= 60 || bat >= 36 || ts >= 1', src, label)
+            for ms_ns in ('120000000', '45000000', '15000000'):
+                self.assertIn(ms_ns, src, label)
+
+        # 4. Compiled behavioral test of hle_oe launch parameter & prev program store/pop
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        oe_block = csrc.between(oe_src, 'static pthread_mutex_t g_lp_lock = PTHREAD_MUTEX_INITIALIZER;', 'HLE_FORCE("_ZN2nn2oe14ExecuteProgramEiPKvm"')
+        harness = f'''
+#include <assert.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define LOG(...) do {{ if (0) printf(__VA_ARGS__); }} while (0)
+#define HLE_FORCE(sym, desc, ret, name, ...) static ret name(__VA_ARGS__)
+{oe_block}
+int main(void) {{
+    size_t out = 999;
+    char buf[64];
+    assert(h_oe_PrevProgram() == -1);
+    assert(h_oe_PopLaunchParam(&out, buf, sizeof buf) == 0 && out == 0);
+
+    const char *msg = "--skiplogo --TL=0 --VL=0";
+    size_t mlen = strlen(msg);
+    dm_oe_set_launch_param(1, msg, mlen);
+    assert(h_oe_PrevProgram() == 1);
+    memset(buf, 0, sizeof buf);
+    assert(h_oe_PopLaunchParam(&out, buf, sizeof buf) == 1);
+    assert(out == mlen && memcmp(buf, msg, mlen) == 0);
+    assert(h_oe_PopLaunchParam(&out, buf, sizeof buf) == 0 && out == 0);
+
+    char small[8] = {{0}};
+    dm_oe_set_launch_param(0, msg, mlen);
+    assert(h_oe_PrevProgram() == 0);
+    assert(h_oe_PopLaunchParam(&out, small, sizeof small) == 1);
+    assert(out == sizeof small && memcmp(small, msg, sizeof small) == 0);
+
+    dm_oe_set_launch_param(-1, NULL, 0);
+    assert(h_oe_PrevProgram() == -1);
+    assert(h_oe_PopLaunchParam(&out, buf, sizeof buf) == 0 && out == 0);
+    return 0;
+}}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt53_') as tmp:
+            c = Path(tmp) / 'opt53.c'
+            exe = Path(tmp) / 'opt53'
+            c.write_text(harness, encoding='utf-8')
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             res = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)

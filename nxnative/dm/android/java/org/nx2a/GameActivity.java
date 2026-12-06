@@ -2,7 +2,10 @@ package org.nx2a;
 
 import android.app.NativeActivity;
 import android.content.Intent;
+import android.os.Looper;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** Optional Java text entry; the ordinary NativeActivity APK remains code-less. */
 public class GameActivity extends NativeActivity {
@@ -15,19 +18,49 @@ public class GameActivity extends NativeActivity {
     /** Launch the other embedded ExecuteProgram in its own Android process.
      * The native host exits after this returns true, so only one game process owns the GPU. */
     public boolean openCompanionProgram(int index) {
+        return openCompanionProgram(index, null, -1);
+    }
+
+    public boolean openCompanionProgram(final int index, final byte[] launchParam, final int prevIndex) {
         if (index != 0 && index != 1) return false;
-        try {
-            Intent intent = index == 1
-                    ? new Intent(this, ProgramActivity.class)
-                    : new Intent(this, GameActivity.class);
-            intent.putExtra("dm_program_id", index);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-            return true;
-        } catch (RuntimeException e) {
-            android.util.Log.e("NX2A", "Could not launch ExecuteProgram " + index, e);
-            return false;
+        final boolean[] ok = new boolean[1];
+        final CountDownLatch latch = new CountDownLatch(1);
+        Runnable task = new Runnable() {
+            @Override public void run() {
+                try {
+                    Intent intent = index == 1
+                            ? new Intent(GameActivity.this, ProgramActivity.class)
+                            : new Intent(GameActivity.this, GameActivity.class);
+                    intent.putExtra("dm_program_id", index);
+                    if (prevIndex >= 0) intent.putExtra("dm_prev_program", prevIndex);
+                    if (launchParam != null && launchParam.length > 0) {
+                        intent.putExtra("dm_launch_param", launchParam);
+                    }
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_CLEAR_TASK
+                            | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+                    startActivity(intent);
+                    overridePendingTransition(0, 0);
+                    finish();
+                    ok[0] = true;
+                } catch (RuntimeException e) {
+                    android.util.Log.e("NX2A", "Could not launch ExecuteProgram " + index, e);
+                } finally {
+                    latch.countDown();
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            runOnUiThread(task);
+            try {
+                latch.await(2000L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
         }
+        return ok[0];
     }
 
     // Guest callers wait off the UI thread. Ordinary UTF-8, not JNI modified UTF-8.

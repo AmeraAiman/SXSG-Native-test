@@ -1820,10 +1820,11 @@ static void on_queue_destroyed(ANativeActivity *a, AInputQueue *q) { (void)a; AI
 
 // ---- the host ----
 int main(int argc, char **argv);   // dm/host/main.c
+void dm_oe_set_launch_param(int prev_program, const void *param, size_t n);
 static int g_program_index;
 static int g_companion_data;
 int dm_program_index(void) { return g_program_index; }
-int dm_front_execute_program(int index) {
+int dm_front_execute_program(int index, const void *param, size_t n) {
     if (index < 0 || index > 1 || !g_act || !g_act->vm) return 0;
     JNIEnv *env = NULL;
     int attached = 0;
@@ -1831,17 +1832,31 @@ int dm_front_execute_program(int index) {
         if ((*g_act->vm)->AttachCurrentThread(g_act->vm, &env, NULL) != JNI_OK) return 0;
         attached = 1;
     }
+    size_t plen = n > 4096 ? 4096 : n;
+    jbyteArray jparam = NULL;
+    if (param && plen > 0) {
+        jparam = (*env)->NewByteArray(env, (jsize)plen);
+        if (jparam) (*env)->SetByteArrayRegion(env, jparam, 0, (jsize)plen, (const jbyte *)param);
+    }
     jclass cls = (*env)->GetObjectClass(env, g_act->clazz);
-    jmethodID method = cls ? (*env)->GetMethodID(env, cls, "openCompanionProgram", "(I)Z") : NULL;
-    jboolean started = method ? (*env)->CallBooleanMethod(env, g_act->clazz, method, index) : JNI_FALSE;
+    jmethodID method = cls ? (*env)->GetMethodID(env, cls, "openCompanionProgram", "(I[BI)Z") : NULL;
+    jboolean started = method ? (*env)->CallBooleanMethod(env, g_act->clazz, method, (jint)index, jparam, (jint)g_program_index) : JNI_FALSE;
     if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); started = JNI_FALSE; }
+    if (jparam) (*env)->DeleteLocalRef(env, jparam);
     if (cls) (*env)->DeleteLocalRef(env, cls);
     if (attached) (*g_act->vm)->DetachCurrentThread(g_act->vm);
-    if (started) { LOG("[oe] starting program %d", index); _exit(0); }
+    if (started) {
+        LOG("[oe] starting program %d (from %d, param %zu bytes)", index, g_program_index, plen);
+        dm_perf_gpu_release();
+        usleep(250000);   // let UI thread finish startActivity/finish/onPause Binder IPC cleanly before exiting
+        _exit(0);
+    }
     return 0;
 }
 static void *host_thread(void *a) {
     (void)a;
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     char mods[600]; snprintf(mods, sizeof mods, "%s/mods", g_root);
     if (g_companion_data) snprintf(mods, sizeof mods, "%s/program1/mods", g_root);
     char *argv[] = {"dmhost", mods, NULL};
@@ -1965,7 +1980,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_NVN_ASYNC", "1", 0);
         setenv("DM_VK_FP16", "1", 0);
         setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);
-        setenv("DM_SXS_FAST_SSSS", "1", 0);
+        setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);
         setenv("DM_SXS_FAST_AO", "1", 0);
         setenv("DM_VK_SWAP_IMAGES", "3", 0);
         setenv("DM_VK_PQ_MAX", "2", 0);
@@ -1973,19 +1988,50 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_SHAKE_G", "0", 0);
     }
     { g_program_index = (int)(DM_GAME_PROGRAM_ID & 0xfffu);
+      int prev_prog = -1;
+      size_t lp_logged = 0;
       // FindClass from this native callback can use the system class loader, which
-      // cannot see app classes on Android. Read the explicit program index passed
-      // in the launch Intent instead; ProgramActivity is process :program1.
+      // cannot see app classes on Android. Read the explicit program index, previous
+      // program index, and optional launch parameter passed in the launch Intent;
+      // ProgramActivity runs in process :program1.
       jclass ac = (*env)->GetObjectClass(env, act->clazz);
       jmethodID get_intent = ac ? (*env)->GetMethodID(env, ac, "getIntent", "()Landroid/content/Intent;") : NULL;
       jobject intent = get_intent ? (*env)->CallObjectMethod(env, act->clazz, get_intent) : NULL;
       jclass ic = intent ? (*env)->GetObjectClass(env, intent) : NULL;
       jmethodID get_extra = ic ? (*env)->GetMethodID(env, ic, "getIntExtra", "(Ljava/lang/String;I)I") : NULL;
+      jmethodID get_bytes = ic ? (*env)->GetMethodID(env, ic, "getByteArrayExtra", "(Ljava/lang/String;)[B") : NULL;
       jstring key = get_extra ? (*env)->NewStringUTF(env, "dm_program_id") : NULL;
       if (key) {
           jint requested = (*env)->CallIntMethod(env, intent, get_extra, key, g_program_index);
           if (!(*env)->ExceptionCheck(env) && (requested == 0 || requested == 1)) g_program_index = requested;
           (*env)->DeleteLocalRef(env, key);
+      }
+      jstring prev_key = get_extra ? (*env)->NewStringUTF(env, "dm_prev_program") : NULL;
+      if (prev_key) {
+          jint pv = (*env)->CallIntMethod(env, intent, get_extra, prev_key, -1);
+          if (!(*env)->ExceptionCheck(env) && (pv == 0 || pv == 1)) prev_prog = pv;
+          (*env)->DeleteLocalRef(env, prev_key);
+      }
+      jbyteArray lp_arr = NULL;
+      jstring lp_key = get_bytes ? (*env)->NewStringUTF(env, "dm_launch_param") : NULL;
+      if (lp_key) {
+          lp_arr = (jbyteArray)(*env)->CallObjectMethod(env, intent, get_bytes, lp_key);
+          if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); lp_arr = NULL; }
+          (*env)->DeleteLocalRef(env, lp_key);
+      }
+      if (lp_arr) {
+          jsize lp_len = (*env)->GetArrayLength(env, lp_arr);
+          jbyte *lp_bytes = lp_len > 0 ? (*env)->GetByteArrayElements(env, lp_arr, NULL) : NULL;
+          if (lp_bytes && lp_len > 0) {
+              lp_logged = (size_t)lp_len;
+              dm_oe_set_launch_param(prev_prog, lp_bytes, lp_logged);
+          } else {
+              dm_oe_set_launch_param(prev_prog, NULL, 0);
+          }
+          if (lp_bytes) (*env)->ReleaseByteArrayElements(env, lp_arr, lp_bytes, JNI_ABORT);
+          (*env)->DeleteLocalRef(env, lp_arr);
+      } else {
+          dm_oe_set_launch_param(prev_prog, NULL, 0);
       }
       if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
       if (ic) (*env)->DeleteLocalRef(env, ic);
@@ -2023,7 +2069,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
       }
       // A standalone Program 1 APK and a companion bundled under program1/ both use the same host.
       char id[32]; snprintf(id, sizeof id, "%016llx", (unsigned long long)((DM_GAME_PROGRAM_ID & ~0xfffull) | (unsigned)g_program_index)); setenv("DM_PROGRAM_ID", id, 1);
-      LOG("[program] Activity selected ExecuteProgram %d (%s)", g_program_index, id);
+      LOG("[program] Activity selected ExecuteProgram %d (%s, prev=%d, param=%zu B)", g_program_index, id, prev_prog, lp_logged);
       g_companion_data = g_program_index == 1 && (DM_GAME_PROGRAM_ID & 0xfffu) == 0;
       if (g_companion_data) {
           const char *const paths[] = {"mods/main.patched.bin", "RomFS", "shaders.dmsv"};

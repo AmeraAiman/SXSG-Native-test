@@ -468,9 +468,9 @@ static void *compute_warm(void *arg) {
         if (dm_android_temps || dm_android_thermal_status) {
             int soc = -1000, bat = -1000, ts = dm_android_thermal_status ? dm_android_thermal_status() : -1;
             if (dm_android_temps) dm_android_temps(&soc, &bat);
-            if (soc >= 74 || bat >= 39 || ts >= 2) { struct timespec sl = {0, 80000000}; nanosleep(&sl, NULL); }
-            else if (soc >= 65 || bat >= 37 || ts >= 1) { struct timespec sl = {0, 25000000}; nanosleep(&sl, NULL); }
-            else { struct timespec sl = {0, 5000000}; nanosleep(&sl, NULL); }
+            if (soc >= 68 || bat >= 38 || ts >= 2) { struct timespec sl = {0, 120000000}; nanosleep(&sl, NULL); }
+            else if (soc >= 60 || bat >= 36 || ts >= 1) { struct timespec sl = {0, 45000000}; nanosleep(&sl, NULL); }
+            else { struct timespec sl = {0, 15000000}; nanosleep(&sl, NULL); }
         }
     }
     VKLOG("compute pipelines made ahead (%s): %d of %d compute shaders in %.0f ms; %d duplicate builds, %d failed", use_rec ? "recorded" : "bundle", made, n, (tick() - t0) / 1e6, raced, failed);

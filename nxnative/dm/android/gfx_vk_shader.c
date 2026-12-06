@@ -518,6 +518,7 @@ static void spv_fp16_op_range(uint32_t op, uint32_t n, uint32_t *lo, uint32_t *h
     else if (op == 80) { *lo = 3u; *hi = n; }
     else if (op == 81) { *lo = 3u; *hi = n >= 4u ? 4u : 3u; }
     else if (op == 82) { *lo = 3u; *hi = n >= 5u ? 5u : n; }
+    else if (op == 83) { *lo = 3u; *hi = n >= 4u ? 4u : 3u; }
     else if (op == 169) { *lo = 3u; *hi = n; }
     else if (op == 245) { *lo = 3u; *hi = n; *step = 2u; }
     else if (op == 127 || op == 129 || op == 131 || op == 133 || op == 136 || op == 139 || op == 140 ||
@@ -622,7 +623,7 @@ static uint32_t *spv_fp16_relax_ex(uint32_t *w, uint32_t *nw_io, int is_cs) {
             if (n >= 3 && w[i + 2] < bound) tag[w[i + 2]] |= (4 | 8);
         }
     }
-    for (int iter = 0; iter < 8; iter++) {
+    for (int iter = 0; iter < 16; iter++) {
         int changed = 0;
         for (uint32_t k = 0; k < ni; k++) {
             uint32_t i = ioff[k], n = w[i] >> 16, op = w[i] & 0xffff;
