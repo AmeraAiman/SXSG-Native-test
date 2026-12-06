@@ -22,6 +22,7 @@ ap.add_argument('-O', default='2')
 ap.add_argument('--gfx', default='vk', choices=('vk', 'null'), help='graphics backend: Vulkan or the null device')
 ap.add_argument('--release', action='store_true', help='a build to keep installed: no debug information, stripped, no DM_CTL')
 ap.add_argument('--adrenotools', action='store_true', help='also libadrenotools.so and its hooks (third_party/libadrenotools), which the APK carries with a custom Vulkan driver')
+ap.add_argument('--therm-prof', action='store_true', help='enable DM_THERM_PROF=1 by default for technical thermal/GPU/switch profiling builds')
 a = ap.parse_args()
 if not (a.exe or a.lib): a.exe = a.lib = True
 
@@ -77,7 +78,7 @@ INC = ['-include', str(DM / 'android/compat/include/darwin_compat.h'), '-include
 # Keep frame chains in development builds for local profiling; installed release code lets AArch64 reuse x29.
 CFLAGS = [TARGET, f'-O{a.O}'] + DBG + ['-fPIC'] + (['-fomit-frame-pointer'] if a.release else ['-fno-omit-frame-pointer']) + ['-ffixed-x18', '-Wall', '-Wno-unused-function', '-Wno-unused-variable', '-Wno-unused-but-set-variable',
           '-Wno-format', '-Wno-deprecated-declarations', '-Wno-gnu-folding-constant', '-Werror=implicit-function-declaration', '-Werror=return-type',
-          '-Werror=incompatible-pointer-types', '-Werror=int-conversion', '-D_GNU_SOURCE', '-DDM_ANDROID=1', '-fno-strict-aliasing', '-fvisibility=hidden'] + (['-DDM_RELEASE=1'] if a.release else [])
+          '-Werror=incompatible-pointer-types', '-Werror=int-conversion', '-D_GNU_SOURCE', '-DDM_ANDROID=1', '-fno-strict-aliasing', '-fvisibility=hidden'] + (['-DDM_RELEASE=1'] if a.release else []) + (['-DDM_THERM_PROF_DEFAULT=1'] if a.therm_prof else [])
 VPX_FLAGS = [TARGET, '-O2'] + DBG + ['-fPIC', f'-I{DM / "third_party/libvpx"}', f'-I{DM / "third_party/libvpx/config"}', '-w']
 ZSTD_FLAGS = [TARGET, '-O2'] + DBG + ['-fPIC', '-fvisibility=hidden', '-DZSTDLIB_VISIBLE=', '-DZSTDERRORLIB_VISIBLE=', '-w']   # its API stays inside libdmhost.so
 

@@ -22,6 +22,9 @@ public class GameActivity extends NativeActivity {
     }
 
     public boolean openCompanionProgram(final int index, final byte[] launchParam, final int prevIndex) {
+        android.util.Log.i("NX2A", "openCompanionProgram enter: index=" + index + " prev=" + prevIndex
+                + " paramLen=" + (launchParam != null ? launchParam.length : 0)
+                + " uiThread=" + (Looper.myLooper() == Looper.getMainLooper()));
         if (index != 0 && index != 1) return false;
         final boolean[] ok = new boolean[1];
         final CountDownLatch latch = new CountDownLatch(1);
@@ -42,6 +45,8 @@ public class GameActivity extends NativeActivity {
                     startActivity(intent);
                     overridePendingTransition(0, 0);
                     finish();
+                    android.util.Log.i("NX2A", "openCompanionProgram launched target=" + intent.getComponent()
+                            + " flags=0x" + Integer.toHexString(intent.getFlags()));
                     ok[0] = true;
                 } catch (RuntimeException e) {
                     android.util.Log.e("NX2A", "Could not launch ExecuteProgram " + index, e);
@@ -60,6 +65,7 @@ public class GameActivity extends NativeActivity {
                 Thread.currentThread().interrupt();
             }
         }
+        android.util.Log.i("NX2A", "openCompanionProgram exit: ok=" + ok[0]);
         return ok[0];
     }
 

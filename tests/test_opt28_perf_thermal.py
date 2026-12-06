@@ -2503,6 +2503,30 @@ int main(void) {{
             res = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
+    def test_opt53_therm_prof_hooks(self):
+        tsv_src = (ROOT / 'nxnative/dm/settings.tsv').read_text(encoding='utf-8')
+        build_src = (ROOT / 'nxnative/dm/android/build.py').read_text(encoding='utf-8')
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        pres_src = (ROOT / 'nxnative/dm/android/gfx_vk_present.c').read_text(encoding='utf-8')
+        oe_src = (ROOT / 'nxnative/dm/host/hle_oe.c').read_text(encoding='utf-8')
+        java_src = (ROOT / 'nxnative/dm/android/java/org/nx2a/GameActivity.java').read_text(encoding='utf-8')
+
+        self.assertIn('DM_THERM_PROF\tbool\t0\t', tsv_src)
+        self.assertIn("'--therm-prof'", build_src)
+        self.assertIn('-DDM_THERM_PROF_DEFAULT=1', build_src)
+        self.assertIn('uint64_t vk_present_frames(void)', pres_src)
+        self.assertIn('therm_prof_thread', front_src)
+        self.assertIn('therm_prof.tsv', front_src)
+        self.assertIn('DM_THERM_PROF_DEFAULT', front_src)
+        self.assertIn('setenv("DM_VK_PASS_TIMES", "1", 0);', front_src)
+        for s in ('[switch-trace] on_destroy called', '[switch-trace] dm_front_execute_program result:', '[switch-trace] host_thread main() returned'):
+            self.assertIn(s, front_src)
+        self.assertIn('[switch-trace] oe::ExecuteProgram', oe_src)
+        self.assertIn('[switch-trace] TryPopLaunchParameter', oe_src)
+        self.assertIn('openCompanionProgram enter:', java_src)
+        self.assertIn('openCompanionProgram launched target=', java_src)
+        self.assertIn('openCompanionProgram exit:', java_src)
+
 
 if __name__ == '__main__':
     unittest.main()

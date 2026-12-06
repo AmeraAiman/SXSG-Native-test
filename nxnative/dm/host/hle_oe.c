@@ -109,6 +109,8 @@ HLE_FORCE("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", "launch parameter forwarded 
     pthread_mutex_lock(&g_lp_lock);
     if (!g_launch_param_has) {
         pthread_mutex_unlock(&g_lp_lock);
+        static int empty_logged;
+        if (empty_logged < 4) { empty_logged++; LOG("[switch-trace] TryPopLaunchParameter -> 0 (none)"); }
         if (out) *out = 0;
         return 0;
     }
@@ -117,6 +119,7 @@ HLE_FORCE("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", "launch parameter forwarded 
     g_launch_param_has = 0;
     g_launch_param_len = 0;
     pthread_mutex_unlock(&g_lp_lock);
+    LOG("[switch-trace] TryPopLaunchParameter -> 1 (%zu/%zu B: \"%.*s\")", c, n, (int)(c < 64 ? c : 64), (buf && c) ? (const char *)buf : "");
     if (out) *out = c;
     return 1;
 }
@@ -130,6 +133,7 @@ HLE_FORCE("_ZN2nn2oe23GetPreviousProgramIndexEv", "previous program index (-1 if
 }
 // Launch another program of a multi-program application; on hardware and Android companion transitions it does not return.
 HLE_FORCE("_ZN2nn2oe14ExecuteProgramEiPKvm", "launch another program of the application", void, h_oe_ExecProgram, int index, const void *param, size_t n) {
+    LOG("[switch-trace] oe::ExecuteProgram(index=%d, len=%zu, param=\"%.*s\")", index, n, (int)(n < 64 ? n : 64), (param && n) ? (const char *)param : "");
 #ifdef DM_ANDROID
     extern int dm_front_execute_program(int index, const void *param, size_t n);
     if (dm_front_execute_program(index, param, n)) return;

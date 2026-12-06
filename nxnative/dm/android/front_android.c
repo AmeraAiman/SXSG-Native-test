@@ -26,9 +26,11 @@
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <android/sensor.h>
+#include <dirent.h>
 #include <errno.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -555,7 +557,7 @@ static void activity_game_mode(ANativeActivity *a) {
     dm_perf_game_mode(mode);   // absent service / older Android keeps the standard policy
 }
 static void on_resume(ANativeActivity *a) { if (g_quit) { act_finish(a); return; } activity_game_mode(a); front_apply_display_mode_ui(a, atomic_load(&g_want_display_hz)); go_foreground(); }
-static void on_destroy(ANativeActivity *a) { (void)a; dm_perf_gpu_release(); _exit(0); }   // one game per process
+static void on_destroy(ANativeActivity *a) { (void)a; int dm_program_index(void); LOG("[switch-trace] on_destroy called (program=%d)", dm_program_index()); dm_perf_gpu_release(); _exit(0); }   // one game per process
 
 // ---- input ----
 static AInputQueue *g_queue; static ALooper *g_ilooper;
@@ -1015,6 +1017,224 @@ static void *temp_watch(void *a) {
         }
     }
     if (tm && fn_rel) fn_rel(tm);
+    return NULL;
+}
+
+static long tp_read_long(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    long v = -1;
+    if (fscanf(f, "%ld", &v) != 1) v = -1;
+    fclose(f);
+    return v;
+}
+
+static void *therm_prof_thread(void *a) {
+    JavaVM *vm = a; JNIEnv *E = NULL;
+    pthread_setname_np(pthread_self(), "thermprof");
+    setpriority(PRIO_PROCESS, 0, 10);
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
+    extern __attribute__((weak)) uint64_t vk_present_frames(void);
+    extern __attribute__((weak)) double mtl_gpu_ms_recent(void);
+    int dm_program_index(void);
+
+    long ncpus = sysconf(_SC_NPROCESSORS_CONF);
+    if (ncpus < 1) ncpus = 1; else if (ncpus > 16) ncpus = 16;
+    long cpu_max[16] = {0}, hi_mhz = 0, lo_mhz = 0;
+    for (long c = 0; c < ncpus; c++) {
+        char p[96]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", c);
+        long khz = tp_read_long(p);
+        cpu_max[c] = khz > 0 ? khz / 1000 : 0;
+        if (cpu_max[c] > hi_mhz) hi_mhz = cpu_max[c];
+        if (cpu_max[c] > 0 && (!lo_mhz || cpu_max[c] < lo_mhz)) lo_mhz = cpu_max[c];
+    }
+
+    jobject bm = NULL, filt = NULL; jstring k_volt = NULL;
+    jmethodID mProp = NULL, mReg = NULL, mInt = NULL;
+    if (vm && (*vm)->AttachCurrentThread(vm, &E, NULL) == JNI_OK && E && g_act && g_act->clazz) {
+        jclass cA = (*E)->GetObjectClass(E, g_act->clazz);
+        jmethodID mSvc = cA ? (*E)->GetMethodID(E, cA, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;") : NULL;
+        jstring sBm = mSvc ? (*E)->NewStringUTF(E, "batterymanager") : NULL;
+        jobject obm = sBm ? (*E)->CallObjectMethod(E, g_act->clazz, mSvc, sBm) : NULL;
+        if (!jx(E) && obm) {
+            jclass cBm = (*E)->GetObjectClass(E, obm);
+            mProp = cBm ? (*E)->GetMethodID(E, cBm, "getIntProperty", "(I)I") : NULL;
+            if (!jx(E) && mProp) bm = (*E)->NewGlobalRef(E, obm);
+            if (cBm) (*E)->DeleteLocalRef(E, cBm);
+        }
+        if (obm) (*E)->DeleteLocalRef(E, obm);
+        if (sBm) (*E)->DeleteLocalRef(E, sBm);
+
+        jclass cF = (*E)->FindClass(E, "android/content/IntentFilter");
+        jmethodID mF = cF ? (*E)->GetMethodID(E, cF, "<init>", "(Ljava/lang/String;)V") : NULL;
+        jstring sAct = (*E)->NewStringUTF(E, "android.intent.action.BATTERY_CHANGED");
+        jobject fl = (mF && sAct) ? (*E)->NewObject(E, cF, mF, sAct) : NULL;
+        if (!jx(E) && fl) filt = (*E)->NewGlobalRef(E, fl);
+        jstring kv = (*E)->NewStringUTF(E, "voltage");
+        if (!jx(E) && kv) k_volt = (*E)->NewGlobalRef(E, kv);
+        mReg = cA ? (*E)->GetMethodID(E, cA, "registerReceiver", "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;") : NULL;
+        jclass cI = (*E)->FindClass(E, "android/content/Intent");
+        mInt = cI ? (*E)->GetMethodID(E, cI, "getIntExtra", "(Ljava/lang/String;I)I") : NULL;
+        if (jx(E)) mReg = NULL;
+        if (kv) (*E)->DeleteLocalRef(E, kv);
+        if (fl) (*E)->DeleteLocalRef(E, fl);
+        if (sAct) (*E)->DeleteLocalRef(E, sAct);
+        if (cF) (*E)->DeleteLocalRef(E, cF);
+        if (cI) (*E)->DeleteLocalRef(E, cI);
+        if (cA) (*E)->DeleteLocalRef(E, cA);
+    }
+
+    char tsv_path[700]; snprintf(tsv_path, sizeof tsv_path, "%s/therm_prof.tsv", g_root);
+    FILE *tsv = fopen(tsv_path, "a");
+    if (tsv) {
+        if (ftell(tsv) == 0)
+            fprintf(tsv, "sec\tprog\tqual\tres\tscale\tfps\tgpu_ms\tsoc_c\tbat_c\tts\tbat_mv\tbat_ma\tbat_mw\tcpu_cur_mhz\tgpu_mhz\tgpu_busy\ttot_cpu_pct\tprime_cpu_pct\ttop_threads\n");
+        fflush(tsv);
+    }
+
+    struct tp_thr { int tid, cpu; char name[20]; uint64_t ut, st; };
+    struct tp_row { char name[20]; int cpu; double tot_pct, sys_pct; };
+    struct tp_thr *prev = calloc(256, sizeof *prev), *cur = calloc(256, sizeof *cur);
+    struct tp_row *rows = calloc(256, sizeof *rows);
+    int nprev = 0;
+    uint64_t t_boot = (uint64_t)mono_ns(), t_prev = t_boot;
+    uint64_t f_prev = vk_present_frames ? vk_present_frames() : 0;
+    long clk_tck = sysconf(_SC_CLK_TCK); if (clk_tck <= 0) clk_tck = 100;
+
+    for (;;) {
+        sleep(5);
+        if (atomic_load(&g_bg)) {
+            t_prev = (uint64_t)mono_ns();
+            if (vk_present_frames) f_prev = vk_present_frames();
+            continue;
+        }
+        uint64_t now = (uint64_t)mono_ns();
+        double dt = (double)(now - t_prev) / 1e9;
+        if (dt < 0.2) dt = 5.0;
+        t_prev = now;
+        long sec = (long)((now - t_boot) / 1000000000ull);
+
+        uint64_t f_now = vk_present_frames ? vk_present_frames() : 0;
+        double fps = vk_present_frames ? (double)(f_now - f_prev) / dt : 0.0;
+        f_prev = f_now;
+        double gpu_ms = mtl_gpu_ms_recent ? mtl_gpu_ms_recent() : -1.0;
+
+        int soc = -1000, bat = -1000;
+        dm_android_temps(&soc, &bat);
+        int ts = dm_android_thermal_status();
+
+        long bat_mv = -1, bat_ma = 0, bat_mw = 0;
+        if (E && bm && mProp) {
+            jint c_raw = (*E)->CallIntMethod(E, bm, mProp, 2);   // BATTERY_PROPERTY_CURRENT_NOW
+            if (!jx(E) && c_raw != INT_MIN && c_raw != 0) bat_ma = (labs((long)c_raw) > 20000) ? ((long)c_raw / 1000) : (long)c_raw;
+        }
+        if (E && filt && k_volt && mReg && mInt) {
+            jobject in = (*E)->CallObjectMethod(E, g_act->clazz, mReg, NULL, filt);
+            if (!jx(E) && in) {
+                jint v = (*E)->CallIntMethod(E, in, mInt, k_volt, -1);
+                if (!jx(E) && v > 0) bat_mv = (long)v;
+            } else jx(E);
+            if (in) (*E)->DeleteLocalRef(E, in);
+        }
+        if (bat_ma == 0) {
+            long rc = tp_read_long("/sys/class/power_supply/battery/current_now");
+            if (rc != -1) bat_ma = (labs(rc) > 20000) ? (rc / 1000) : rc;
+        }
+        if (bat_mv <= 0) {
+            long rv = tp_read_long("/sys/class/power_supply/battery/voltage_now");
+            if (rv > 0) bat_mv = rv > 20000 ? rv / 1000 : rv;
+        }
+        if (bat_mv > 0 && bat_ma != 0) bat_mw = bat_mv * labs(bat_ma) / 1000;
+
+        char cpu_str[192] = ""; size_t co = 0;
+        for (long c = 0; c < ncpus; c++) {
+            char p[96]; snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%ld/cpufreq/scaling_cur_freq", c);
+            long khz = tp_read_long(p);
+            co += (size_t)snprintf(cpu_str + co, sizeof cpu_str - co, "%s%ld", c ? "," : "", khz > 0 ? khz / 1000 : -1);
+            if (co + 8 >= sizeof cpu_str) break;
+        }
+        long gpu_hz = tp_read_long("/sys/class/kgsl/kgsl-3d0/gpuclk");
+        long gpu_mhz = gpu_hz > 0 ? gpu_hz / 1000000 : -1;
+        int gpu_busy = -1;
+        { FILE *gf = fopen("/sys/class/kgsl/kgsl-3d0/gpubusy", "r"); long gb = 0, gt = 0;
+          if (gf) { if (fscanf(gf, "%ld %ld", &gb, &gt) == 2 && gt > 0) gpu_busy = (int)(gb * 100 / gt); fclose(gf); } }
+
+        int ncur = 0, nrows = 0;
+        double tot_cpu = 0.0, prime_cpu = 0.0;
+        DIR *d = opendir("/proc/self/task");
+        if (d && prev && cur && rows) {
+            struct dirent *de;
+            while ((de = readdir(d)) && ncur < 256) {
+                int tid = atoi(de->d_name);
+                if (tid <= 0) continue;
+                char sp[64], sb[512]; snprintf(sp, sizeof sp, "/proc/self/task/%d/stat", tid);
+                FILE *sf = fopen(sp, "r"); if (!sf) continue;
+                size_t nr = fread(sb, 1, sizeof sb - 1, sf); fclose(sf); sb[nr] = 0;
+                char *lp = strchr(sb, '('), *rp = strrchr(sb, ')');
+                if (!lp || !rp || rp <= lp) continue;
+                struct tp_thr *t = &cur[ncur];
+                memset(t, 0, sizeof *t); t->tid = tid; t->cpu = -1;
+                size_t nl = (size_t)(rp - lp - 1); if (nl >= sizeof t->name) nl = sizeof t->name - 1;
+                memcpy(t->name, lp + 1, nl); t->name[nl] = 0;
+                char *tok = rp + 2; int fld = 3;
+                while (tok && *tok && fld <= 39) {
+                    char *sp2 = strchr(tok, ' ');
+                    if (sp2) *sp2 = 0;
+                    if (fld == 14) t->ut = strtoull(tok, NULL, 10);
+                    else if (fld == 15) t->st = strtoull(tok, NULL, 10);
+                    else if (fld == 39) { t->cpu = atoi(tok); break; }
+                    if (!sp2) break;
+                    tok = sp2 + 1; fld++;
+                }
+                for (int j = 0; j < nprev; j++) {
+                    if (prev[j].tid != tid) continue;
+                    uint64_t du = t->ut >= prev[j].ut ? t->ut - prev[j].ut : 0;
+                    uint64_t ds = t->st >= prev[j].st ? t->st - prev[j].st : 0;
+                    double tp = 100.0 * (double)(du + ds) / (dt * (double)clk_tck);
+                    double spct = 100.0 * (double)ds / (dt * (double)clk_tck);
+                    tot_cpu += tp;
+                    if (t->cpu >= 0 && t->cpu < ncpus && hi_mhz > lo_mhz && cpu_max[t->cpu] == hi_mhz) prime_cpu += tp;
+                    if (tp >= 0.5 && nrows < 256) {
+                        struct tp_row *r = &rows[nrows++];
+                        memcpy(r->name, t->name, sizeof r->name);
+                        r->cpu = t->cpu; r->tot_pct = tp; r->sys_pct = spct;
+                    }
+                    break;
+                }
+                ncur++;
+            }
+            closedir(d);
+            memcpy(prev, cur, (size_t)ncur * sizeof *prev);
+            nprev = ncur;
+        } else if (d) closedir(d);
+
+        for (int i = 0; i < nrows && i < 8; i++)
+            for (int j = i + 1; j < nrows; j++)
+                if (rows[j].tot_pct > rows[i].tot_pct) { struct tp_row tmp = rows[i]; rows[i] = rows[j]; rows[j] = tmp; }
+        char top_str[384] = ""; size_t to = 0;
+        for (int i = 0; i < nrows && i < 8; i++) {
+            to += (size_t)snprintf(top_str + to, sizeof top_str - to, "%s%s:%.1f%%(s%.0f%%,c%d)",
+                i ? " " : "", rows[i].name, rows[i].tot_pct, rows[i].sys_pct, rows[i].cpu);
+            if (to + 40 >= sizeof top_str) break;
+        }
+
+        int ri = atomic_load(&g_set_resolution); if (ri < 0 || ri >= 6) ri = 0;
+        int si = atomic_load(&g_set_render_scale); if (si < 0 || si >= 3) si = 2;
+        int qi = atomic_load(&g_set_quality);
+        int pi = dm_program_index();
+        LOG("[therm-prof] t=%lds p=%d Q=%d %dp@%s fps=%.1f gpu=%.2fms soc=%dC bat=%dC ts=%d pwr=%ldmW(%ldmA@%ldmV) cpuMHz=[%s] gpuMHz=%ld busy=%d%% cpuTot=%.0f%% prime=%.0f%% top=[%s]",
+            sec, pi, qi, GAME_RENDER_HEIGHTS[ri], RENDER_SCALE_VALUES[si], fps, gpu_ms, soc, bat, ts,
+            bat_mw, bat_ma, bat_mv, cpu_str, gpu_mhz, gpu_busy, tot_cpu, prime_cpu, top_str);
+        if (tsv) {
+            fprintf(tsv, "%ld\t%d\t%d\t%dp\t%s\t%.1f\t%.2f\t%d\t%d\t%d\t%ld\t%ld\t%ld\t%s\t%ld\t%d\t%.1f\t%.1f\t%s\n",
+                sec, pi, qi, GAME_RENDER_HEIGHTS[ri], RENDER_SCALE_VALUES[si], fps, gpu_ms, soc, bat, ts,
+                bat_mv, bat_ma, bat_mw, cpu_str, gpu_mhz, gpu_busy, tot_cpu, prime_cpu, top_str);
+            fflush(tsv);
+        }
+    }
+    free(prev); free(cur); free(rows);
+    if (tsv) fclose(tsv);
     return NULL;
 }
 
@@ -1845,6 +2065,7 @@ int dm_front_execute_program(int index, const void *param, size_t n) {
     if (jparam) (*env)->DeleteLocalRef(env, jparam);
     if (cls) (*env)->DeleteLocalRef(env, cls);
     if (attached) (*g_act->vm)->DetachCurrentThread(g_act->vm);
+    LOG("[switch-trace] dm_front_execute_program result: started=%d index=%d from=%d", (int)started, index, g_program_index);
     if (started) {
         LOG("[oe] starting program %d (from %d, param %zu bytes)", index, g_program_index, plen);
         dm_perf_gpu_release();
@@ -1862,7 +2083,7 @@ static void *host_thread(void *a) {
     char *argv[] = {"dmhost", mods, NULL};
     atomic_store(&g_running, 1);
     int rc = main(2, argv);
-    LOG("host returned %d", rc);
+    LOG("[switch-trace] host_thread main() returned %d (program=%d)", rc, g_program_index);
     dm_perf_gpu_release();   // the game ended itself: the device-wide KGSL property outlives the process (perf_android.c)
     _exit(rc);
 }
@@ -1963,6 +2184,9 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     snprintf(p, sizeof p, "%s/temp", act->internalDataPath); mkdir(p, 0700); setenv("DM_TEMP", p, 0);
     snprintf(p, sizeof p, "%s/shaders.dmsv", g_root); setenv("DM_VK_SHADERS", p, 0);
     snprintf(p, sizeof p, "%s/env.txt", g_root); env_file(p);
+#ifdef DM_THERM_PROF_DEFAULT
+    setenv("DM_THERM_PROF", "1", 0);
+#endif
     if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull) {
         long max_mhz = sxsg_cpu_max_mhz();
         int low_clock = max_mhz > 0 && max_mhz < 2600;
@@ -2100,6 +2324,15 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     g_vm = act->vm;
     { pthread_t w; if (!pthread_create(&w, NULL, pad_watch, act->vm)) pthread_detach(w); }
     { pthread_t w; if (!pthread_create(&w, NULL, temp_watch, act->vm)) pthread_detach(w); }
+    { const char *tp = getenv("DM_THERM_PROF");
+      if (tp && atoi(tp) > 0) {
+          setenv("DM_VK_PASS_TIMES", "1", 0);
+          setenv("DM_VK_PASS_SPIKE", "15", 0);
+          pthread_t w;
+          if (!pthread_create(&w, NULL, therm_prof_thread, act->vm)) pthread_detach(w);
+          LOG("[therm-prof] enabled (5 s interval, therm_prof.tsv + DM_VK_PASS_TIMES=%s)",
+              getenv("DM_VK_PASS_TIMES") ? getenv("DM_VK_PASS_TIMES") : "0");
+      } }
     LOG("NX2A host on Android: files %s, RomFS %s, saves %s", g_root, getenv("DM_ROMFS"), act->internalDataPath);
     pthread_t t; pthread_create(&t, NULL, input_thread, NULL); pthread_detach(t);
     // The game's main thread: a 16 MB stack mapped here and handed over whole (pthread_attr_setstack), so the range pthread_getattr_np reports, which

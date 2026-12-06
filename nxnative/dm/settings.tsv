@@ -239,6 +239,7 @@ DM_TEST_SWKBD_LAG_MS	int		debug	?	hle_swkbd.c	test: slow down "keyboard handed b
 DM_TEST_UP_LEAK	str		debug,ios	?	nvn_mtl.m	test switch DM_TEST_UP_LEAK=1: do not retire the old block, as before the fix (for comparison, to measure the leak)
 DM_TEST_UP_LOST	int		debug,ios	?	nvn_mtl.m	
 DM_THERMAL_PACE	bool	0	profile	live	perf_android.c	1 = automatically step frame pacing down under sustained high SoC/battery temperature (0 = off)
+DM_THERM_PROF	bool	0	debug	start	front_android.c	1 = run 5 s thermal/power/per-thread/GPU-pass telemetry logger (therm_prof.tsv + log.txt) and enable DM_VK_PASS_TIMES=1 by default
 DM_THR	str		debug	?	main.c	
 DM_THRCPU	str		debug,ios	?	memstat.m	
 DM_TIME_OFFSET	str		debug	start	hle_time.c	the user clocks run that many seconds from the device's time (a test jumps to the next day or hour without changing the device's clock); the steady clock is unchanged
