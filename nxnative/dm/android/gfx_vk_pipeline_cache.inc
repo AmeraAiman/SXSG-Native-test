@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <time.h>
 
 enum { PCACHE_ABI=9, PCACHE_MAX_BYTES=256<<20 };
@@ -42,7 +43,15 @@ static _Atomic uint64_t g_pcache_kick_gen;      // the generation the last save 
 static _Atomic int64_t g_pcache_kick_ns;        // and when (CLOCK_MONOTONIC; 0: none yet)
 static int64_t pcache_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (int64_t)t.tv_sec*1000000000ll+t.tv_nsec; }
 void vk_pipeline_cache_save(void);
-static void *pcache_save_main(void *unused) { (void)unused; vk_pipeline_cache_save(); return NULL; }
+static void *pcache_save_main(void *unused) {
+    (void)unused;
+    pthread_setname_np(pthread_self(), "vk pcache save");
+    setpriority(PRIO_PROCESS, 0, 15);
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
+    vk_pipeline_cache_save();
+    return NULL;
+}
 static void pcache_burst(uint64_t generation) {
     uint64_t base=atomic_load_explicit(&g_pcache_kick_gen,memory_order_relaxed);
     if (generation<base+PCACHE_BURST || !V.pcache || !g_pcache_path[0]) return;
@@ -135,6 +144,10 @@ static size_t pcache_load(void) {
     free(data);return bytes;
 }
 void vk_pipeline_cache_changed(void) { pcache_burst(atomic_fetch_add_explicit(&g_pcache_generation,1,memory_order_relaxed)+1); }
+int vk_pipeline_cache_dirty(void) {
+    return V.pcache && g_pcache_path[0] &&
+        (atomic_load_explicit(&g_pcache_generation, memory_order_relaxed) != g_pcache_saved || g_pcache_migrate);
+}
 void vk_pipeline_cache_save(void) {
     if (!V.pcache || !g_pcache_path[0]) return;
     pthread_mutex_lock(&g_pcache_io);

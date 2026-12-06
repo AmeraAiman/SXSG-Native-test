@@ -13,6 +13,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 
 #define RUMBLE_MS 600
@@ -65,6 +66,9 @@ static void vib_stop(vib_t *v) { (*E)->CallVoidMethod(E, v->v, mCancel); jok("ca
 
 static void *haptics_thread(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "haptics");
+    setpriority(PRIO_PROCESS, 0, 10);
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     if ((*g_vm)->AttachCurrentThread(g_vm, &E, NULL) != JNI_OK) { LOG("[RED] [haptics] cannot attach to the Java VM"); return NULL; }
     jclass cCtx = (*E)->FindClass(E, "android/content/Context"), cVib = (*E)->FindClass(E, "android/os/Vibrator");
     cVE = (*E)->NewGlobalRef(E, (*E)->FindClass(E, "android/os/VibrationEffect")); cID = (*E)->NewGlobalRef(E, (*E)->FindClass(E, "android/view/InputDevice"));

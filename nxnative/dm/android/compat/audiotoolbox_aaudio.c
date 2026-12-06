@@ -57,6 +57,12 @@ OSStatus AudioUnitInitialize(AudioUnit u) { return u->have_fmt && u->cb.inputPro
 
 enum { HOLD_MAX_S = 60 };   // a stop longer than this (the app in the background) ends the stream: the next start opens a new one
 static aaudio_data_callback_result_t on_data(AAudioStream *st, void *ud, void *audio, int32_t frames) {
+    static __thread int pinned;
+    if (!pinned) {
+        pinned = 1;
+        extern __attribute__((weak)) void dm_perf_guest_thread(void);
+        if (dm_perf_guest_thread) dm_perf_guest_thread();
+    }
     AudioUnit u = ud;
     atomic_fetch_add(&u->in_cb, 1);
     if (atomic_load(&u->held)) {   // stopped: silence, and the host's output (which it may have freed) is not touched
@@ -112,14 +118,21 @@ OSStatus AudioOutputUnitStart(AudioUnit u) {
     AAudioStreamBuilder_setSampleRate(b, (int32_t)u->fmt.mSampleRate);
     AAudioStreamBuilder_setChannelCount(b, (int32_t)u->fmt.mChannelsPerFrame);
     AAudioStreamBuilder_setFormat(b, u->fmt.mFormatFlags & kAudioFormatFlagIsFloat ? AAUDIO_FORMAT_PCM_FLOAT : AAUDIO_FORMAT_PCM_I16);
-    AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    const char *ll_e = getenv("DM_AAUDIO_LOW_LATENCY");
+    int low_lat = !ll_e || atoi(ll_e) != 0;
+    AAudioStreamBuilder_setPerformanceMode(b, low_lat ? AAUDIO_PERFORMANCE_MODE_LOW_LATENCY : AAUDIO_PERFORMANCE_MODE_NONE);
     AAudioStreamBuilder_setSharingMode(b, AAUDIO_SHARING_MODE_SHARED);
     AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_GAME);
     AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_MUSIC);
     // 5 ms callbacks unless the host asks otherwise, as the iOS front end sets its I/O buffer (docs/agents/03-bringup.md "Crackling on iOS only"): left to itself AAudio
     // on the Legion Y700 called back with 6-960 frames, more than Tales of Eternia Remastered's CRI output keeps queued (about 2 blocks), so 2600 of 2000 callbacks
     // underran and 11% of the sound was zero padding; with 240 frames, 0 underruns
-    AAudioStreamBuilder_setFramesPerDataCallback(b, u->frames_hint > 0 ? u->frames_hint : (int32_t)(u->fmt.mSampleRate / 200));
+    const char *cb_e = getenv("DM_AAUDIO_CALLBACK_MS");
+    int cb_ms = (cb_e && *cb_e) ? atoi(cb_e) : 5;
+    if (cb_ms < 5) cb_ms = 5;
+    if (cb_ms > 20) cb_ms = 20;
+    int32_t def_frames = (int32_t)(u->fmt.mSampleRate * cb_ms / 1000.0);
+    AAudioStreamBuilder_setFramesPerDataCallback(b, u->frames_hint > 0 ? u->frames_hint : def_frames);
     AAudioStreamBuilder_setDataCallback(b, on_data, u);
     AAudioStreamBuilder_setErrorCallback(b, on_error, u);
     r = AAudioStreamBuilder_openStream(b, &u->st);

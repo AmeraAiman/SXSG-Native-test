@@ -9,6 +9,10 @@
 #include <sched.h>
 #include <stdatomic.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
+extern __attribute__((weak)) void dm_perf_guest_thread(void);
 
 enum { FMT_PCM16 = 2, STATE_STARTED = 0, STATE_STOPPED = 1, RATE = 48000 };
 enum { BK_NONE, BK_AU, BK_NULL };   // what is consuming an output's queue right now (aout.backend)
@@ -72,6 +76,7 @@ static void notify_release(aout *a) {
 void dm_host_helper_qos(qos_class_t q);   // hle_thread.c: under DM_QOS_MAP a helper thread sets its own class instead of inheriting its creator's
 static void *event_notify(void *p) {
     aout *a = p; dm_host_helper_qos(QOS_CLASS_USER_INTERACTIVE);   // the game's audio thread waits on the release event it signals
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     for (;;) {
         dispatch_semaphore_wait(a->notify_sem, DISPATCH_TIME_FOREVER);
         if (atomic_exchange_explicit(&a->notify_pending, 0, memory_order_acq_rel) && a->event)
@@ -213,6 +218,7 @@ static void au_open(aout *a) {
 // making it up would pull hundreds of times in one go (seconds' worth), releasing all of the game's buffers and logging hundreds of underruns; a suspended console does not play that stretch either
 static void *null_sink(void *p) {
     aout *a = p; uint8_t scratch[RATE / 200 * 2 * 8]; dm_host_helper_qos(QOS_CLASS_USER_INTERACTIVE);   // paces the game's audio in real time
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     uint64_t bytes = (uint64_t)RATE / 200 * 2 * a->ch, t = now_ns();
     while (atomic_load_explicit(&a->null_run, memory_order_acquire)) {
         t += 5000000; uint64_t now = now_ns();
@@ -266,6 +272,10 @@ void dm_audio_route_device(int32_t id) {
 enum { WD_TICK_MS = 50, WD_STALL_MS = 200 };
 static void *au_watchdog(void *p) {
     (void)p; uint64_t last = now_ns();
+#ifdef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, 10);
+#endif
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     for (;;) {
         usleep(WD_TICK_MS * 1000);
         pthread_mutex_lock(&g_aos_lock);

@@ -168,6 +168,7 @@ static uint64_t task_ticks(int tid, int *warm) {
             size_t len = (size_t)(c - name - 1);
             *warm = (len == sizeof("vk prewarm") - 1 && !memcmp(name + 1, "vk prewarm", len)) ||
                     (len == sizeof("vk compute warm") - 1 && !memcmp(name + 1, "vk compute warm", len)) ||
+                    (len == sizeof("vk pcache save") - 1 && !memcmp(name + 1, "vk pcache save", len)) ||
                     (len == sizeof("tempwatch") - 1 && !memcmp(name + 1, "tempwatch", len)) ||
                     (len == sizeof("padwatch") - 1 && !memcmp(name + 1, "padwatch", len));
         }

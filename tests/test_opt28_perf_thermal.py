@@ -2044,5 +2044,54 @@ int main(void) {
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
 
+class TestOpt48DeepThermalAudit(unittest.TestCase):
+    def test_opt48_display_60hz_aaudio_helpers_pcache_and_tsq(self):
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        aa_src = (ROOT / 'nxnative/dm/android/compat/audiotoolbox_aaudio.c').read_text(encoding='utf-8')
+        ha_src = (ROOT / 'nxnative/dm/host/hle_audio.c').read_text(encoding='utf-8')
+        hap_src = (ROOT / 'nxnative/dm/android/haptics_android.c').read_text(encoding='utf-8')
+        sdk_src = (ROOT / 'nxnative/dm/host/hle_sdk16.c').read_text(encoding='utf-8')
+        pc_src = (ROOT / 'nxnative/dm/android/gfx_vk_pipeline_cache.inc').read_text(encoding='utf-8')
+        perf_src = PERF_SRC.read_text(encoding='utf-8')
+        core_src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
+        pres_src = (ROOT / 'nxnative/dm/android/gfx_vk_present.c').read_text(encoding='utf-8')
+
+        # Display 60 Hz default on 120/144/165 Hz panels + UI-thread preferred refresh rate call on startup
+        self.assertIn('if (target_hz <= 0) target_hz = 60;', front_src)
+        self.assertIn('front_call_game_activity_fps(act, (float)(atomic_load(&g_want_display_hz) > 65 ? 120 : 60));', front_src)
+
+        # SXSG AAudio power-efficient defaults + callback thread pinning
+        self.assertIn('setenv("DM_AAUDIO_LOW_LATENCY", "0", 0);', front_src)
+        self.assertIn('setenv("DM_AAUDIO_CALLBACK_MS", "10", 0);', front_src)
+        self.assertIn('AAUDIO_PERFORMANCE_MODE_NONE', aa_src)
+        self.assertIn('DM_AAUDIO_CALLBACK_MS', aa_src)
+        on_data = csrc.between(aa_src, 'static aaudio_data_callback_result_t on_data(', 'static void on_error(')
+        self.assertIn('dm_perf_guest_thread()', on_data)
+
+        # Off-Prime pinning on input, audio, haptics, vsync, and pipeline cache save threads
+        self.assertIn('"input"', csrc.between(front_src, 'static void *input_thread(', 'static void on_queue_created('))
+        self.assertIn('dm_perf_guest_thread()', csrc.between(front_src, 'static void *input_thread(', 'static void on_queue_created('))
+        self.assertIn('dm_perf_guest_thread()', csrc.between(hap_src, 'static void *haptics_thread(', 'void dm_haptics_android_start('))
+        self.assertIn('dm_perf_guest_thread()', csrc.between(sdk_src, 'static void *vsync_thread(', '// Image memory needed'))
+        for fn in ('static void *event_notify(', 'static void *null_sink(', 'static void *au_watchdog('):
+            self.assertIn('dm_perf_guest_thread()', ha_src[ha_src.index(fn):ha_src.index(fn) + 400])
+        self.assertIn('dm_perf_guest_thread()', csrc.between(pc_src, 'static void *pcache_save_main(', 'static void pcache_burst('))
+        self.assertIn('dm_perf_guest_thread()', csrc.between(pres_src, 'static void *pcache_timer_save(', 'void dm_perf_frame('))
+
+        # Pipeline cache dirty gate + ADPF exclusion
+        self.assertIn('int vk_pipeline_cache_dirty(void)', pc_src)
+        self.assertIn('if (n % 1800 == 0 && vk_pipeline_cache_dirty())', pres_src)
+        self.assertIn('"vk pcache save"', perf_src)
+
+        # Single g_tsq timestamp read in completion_main
+        comp_fn = csrc.between(core_src, 'static void *completion_main(', 'static void completion_start(')
+        self.assertEqual(comp_fn.count('vkGetQueryPoolResults(V.dev, g_tsq,'), 1)
+
+        # Hardware blit bypass when unrotated + no overlay + FSR off, and 68/38 warm EASU stepdown
+        self.assertIn('if (use_cas && !turned && !want_ov && cas_sharp() <= 0.0f) use_cas = 0;', pres_src)
+        self.assertIn('soc >= 68', csrc.between(pres_src, 'static int present_is_warm(', 'static void present_window('))
+        self.assertIn('bat >= 38', csrc.between(pres_src, 'static int present_is_warm(', 'static void present_window('))
+
+
 if __name__ == '__main__':
     unittest.main()

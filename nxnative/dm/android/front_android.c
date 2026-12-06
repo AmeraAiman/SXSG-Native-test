@@ -73,7 +73,8 @@ static void front_jni_clear(JNIEnv *env) {
 // Lock Android's WindowManager preferredDisplayModeId / preferredRefreshRate on the UI thread
 // so LTPO panels (e.g. OnePlus 120 Hz) stop pinning the surface to 60 Hz when 120 FPS is selected.
 static void front_apply_display_mode_ui(ANativeActivity *act, int target_hz) {
-    if (!act || !act->vm || !act->clazz || target_hz <= 0) return;
+    if (!act || !act->vm || !act->clazz) return;
+    if (target_hz <= 0) target_hz = 60;
     JNIEnv *env = NULL;
     if ((*act->vm)->GetEnv(act->vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK || !env) return;
 
@@ -1755,6 +1756,9 @@ static void shake_start(void) {
 }
 static void *input_thread(void *a) {
     (void)a; JNIEnv *E;
+    pthread_setname_np(pthread_self(), "input");
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     if (g_vm && (*g_vm)->AttachCurrentThread(g_vm, &E, NULL) == JNI_OK) {   // for pad_key_now and pad_dev_kind; InputDevice.getDevice and getName are needed, getDescriptor is optional
         jclass c = (*E)->FindClass(E, "android/view/InputDevice");
         if (!jx(E) && c) {
@@ -1945,6 +1949,8 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_VK_PQ_MAX", "2", 0);
         setenv("DM_MOTION", "0", 0);
         setenv("DM_SHAKE_G", "0", 0);
+        setenv("DM_AAUDIO_LOW_LATENCY", "0", 0);
+        setenv("DM_AAUDIO_CALLBACK_MS", "10", 0);
     }
     { g_program_index = (int)(DM_GAME_PROGRAM_ID & 0xfffu);
       // FindClass from this native callback can use the system class loader, which
@@ -2021,7 +2027,9 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     // the save manager's requests (saves_android.c), before the host mounts the save: an import chosen in the menu or pushed by porter, an export porter asks for
     if (dm_saves_start(g_root)) { LOG("[saves] the request asked the app to end: the game is not started"); g_quit = 1; return; }
     if (!romfs_readable(act, sdk)) { g_quit = 1; return; }   // after the save manager's requests, which need no RomFS
-    settings_load(); front_apply_display_mode_ui(act, atomic_load(&g_want_display_hz)); graphics_diagnostics_start(); dm_haptics_android_start(act, atomic_load(&g_set_rumble)); dm_lan_android_start(act);
+    settings_load(); front_apply_display_mode_ui(act, atomic_load(&g_want_display_hz));
+    front_call_game_activity_fps(act, (float)(atomic_load(&g_want_display_hz) > 65 ? 120 : 60));
+    graphics_diagnostics_start(); dm_haptics_android_start(act, atomic_load(&g_set_rumble)); dm_lan_android_start(act);
     g_vm = act->vm;
     { pthread_t w; if (!pthread_create(&w, NULL, pad_watch, act->vm)) pthread_detach(w); }
     { pthread_t w; if (!pthread_create(&w, NULL, temp_watch, act->vm)) pthread_detach(w); }

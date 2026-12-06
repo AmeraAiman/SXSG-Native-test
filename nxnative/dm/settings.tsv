@@ -4,6 +4,8 @@
 #        debug = for bring-up and diagnosis only (a profile may not set it; promote it to profile first). ",ios" = read only by the iOS host.
 # when: start = read once at start-up; live = re-read while the game runs (a ctl.txt `env` line changes it); ? = not documented yet.
 # tests/test_settings.py checks that every getenv("DM_...") in the core has a row here and that profiles and porter set only rows they may.
+DM_AAUDIO_CALLBACK_MS	int	5	profile	start	audiotoolbox_aaudio.c	AAudio data callback period in ms when frames_hint is unset (5..20; 10 halves audio CPU wakeups)
+DM_AAUDIO_LOW_LATENCY	bool	1	profile	start	audiotoolbox_aaudio.c	request AAUDIO_PERFORMANCE_MODE_LOW_LATENCY (0 = power-efficient AAUDIO_PERFORMANCE_MODE_NONE)
 DM_ADAPTIVE_FPS	bool	1	profile	start	perf_android.c	the adaptive frame-rate governor (perf_android.c); 0 = off, the game runs at its own rate
 DM_ADAPT_UP_PCT	int	90	profile	?	perf_android.c	the governor steps up a rate when frames fit in this percent of the faster rate's budget (1..99)
 DM_ADPF_THERM_DAMP	bool	1	profile	start	perf_android.c	damp ADPF reported durations and thread scan count at warm/hot SoC temperatures without throttling FPS

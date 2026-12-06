@@ -9,6 +9,7 @@
 #include <string.h>
 #include <strings.h>
 #include <math.h>
+#include <sys/resource.h>
 #include <time.h>
 #include "overlay_layout.h"
 #include "pixel_font.h"
@@ -1140,7 +1141,7 @@ static int present_is_warm(void) {
     last_ns = now;
     int soc = -1000, bat = -1000, st = dm_android_thermal_status ? dm_android_thermal_status() : -1;
     if (dm_android_temps) dm_android_temps(&soc, &bat);
-    cached = (soc > -100 && soc >= 72) || (bat > -100 && bat >= 39) || st >= 2;
+    cached = (soc > -100 && soc >= 68) || (bat > -100 && bat >= 38) || st >= 2;
     return cached;
 }
 static void present_window(vkimg_t *im, const int crop[4], double period, uint64_t ticket) {   // period: the game's frame period (s); < 0 for a redraw (ticket 0)
@@ -1192,6 +1193,7 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
     int want_ov = (ovm || menu >= 0 || fps);
     int use_cas = cas_enabled() && im->img && (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT) &&
                   im->vtype == VK_IMAGE_VIEW_TYPE_2D && im->samples == 1 && cas_setup();
+    if (use_cas && !turned && !want_ov && cas_sharp() <= 0.0f) use_cas = 0;
     int direct_rot = 0;
     VkImage out_img = VK_NULL_HANDLE;
     VkImageView out_view = VK_NULL_HANDLE;
@@ -1434,6 +1436,16 @@ static uint64_t present_enqueue(vkimg_t *im, const int crop[4], uint64_t n, doub
     pthread_mutex_unlock(&g_pq_mu);
     return n;
 }
+static void *pcache_timer_save(void *unused) {
+    (void)unused;
+    pthread_setname_np(pthread_self(), "vk pcache save");
+    setpriority(PRIO_PROCESS, 0, 15);
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
+    void vk_pipeline_cache_save(void);
+    vk_pipeline_cache_save();
+    return NULL;
+}
 void dm_perf_frame(double period); void dm_perf_window(ANativeWindow *w, double fps); void dm_perf_frame_cost(int64_t replay_ns, int64_t gpu_ns);   // perf_android.c
 uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     vk_init();
@@ -1490,9 +1502,10 @@ uint64_t mtl_present(const tex_t *t, double period, const int crop[4]) {
     shown++; atomic_fetch_add(&g_fps_frames, 1);
     if (shot_wanted(n)) shot(im, n);
     { void vk_pass_dump_poll(uint64_t done); uint64_t vk_fence_done(void); vk_pass_dump_poll(vk_fence_done()); void vk_pass_frame(void); vk_pass_frame(); void vk_tex_sweep(void); vk_tex_sweep(); }
-    if (n % 1800 == 0) {   // every ~30 s: the pipeline cache to disk on a thread of its own (an Android app can be killed without any exit path)
-        void vk_pipeline_cache_save(void); pthread_t th; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-        pthread_create(&th, &a, (void *(*)(void *))(void *)vk_pipeline_cache_save, NULL); pthread_attr_destroy(&a);
+    int vk_pipeline_cache_dirty(void);
+    if (n % 1800 == 0 && vk_pipeline_cache_dirty()) {   // every ~30 s when dirty: save pipeline cache on a low-priority off-Prime thread
+        pthread_t th; pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+        pthread_create(&th, &a, pcache_timer_save, NULL); pthread_attr_destroy(&a);
     }
     // A game that crops its layer through vi (hle_vi.c) and not through its NVN window: The Legend of Zelda: Link's Awakening in handheld mode keeps a 1920x1080
     // window texture, draws into its 1280x720 corner and calls vi::SetLayerCrop 0,0 1280x720. Without the window's own crop the whole texture was shown and the picture
