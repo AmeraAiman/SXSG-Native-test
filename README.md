@@ -54,6 +54,11 @@ The game's Nintendo Switch arm64 binaries run natively on Android via a custom H
 3. Launch **Sonic X Shadow Generations** — on first run, select your `.nsp` and `prod.keys`, then tap **Unpack**.
 4. Once unpacking completes, the game launches automatically (subsequent launches skip setup and boot directly into the game).
 
+### Logs & Bug Reports
+
+- Runtime logs are written directly to **`/sdcard/Android/media/org.nx2a.t01005ea01c0fc000/log.txt`** (the previous launch is rotated to `log.prev.txt`).
+- Because `Android/media/` is user-accessible on Android 10–16 without root or ADB, you can grab `log.txt` / `log.prev.txt` straight from any Android file manager (even if the game crashes on startup).
+
 ---
 
 ## Verified Target Builds

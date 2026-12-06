@@ -1,7 +1,8 @@
 // Android port: the host front end (dm/host/front.h), in two forms.
 //   dmhost executable (adb shell): headless, the guest runs on the calling thread as on the Mac without DM_WINDOW; no window, no input, no text entry.
 //   libdmhost.so in the app (a NativeActivity, no Java): ANativeActivity_onCreate lays out the game's files in the app's external files folder
-//   (/sdcard/Android/data/<package>/files: mods/ = the rewritten modules, RomFS/ (or env.txt's DM_ROMFS: romfs_readable), shaders.dmsv; env.txt = KEY=VALUE switches; log.txt = the log), keeps saves in
+//   (/sdcard/Android/data/<package>/files: mods/ = the rewritten modules, RomFS/ (or env.txt's DM_ROMFS: romfs_readable), shaders.dmsv; env.txt = KEY=VALUE switches)
+//   and writes log.txt / log.prev.txt in /sdcard/Android/media/<package>/ (falling back to files/ if unavailable), keeps saves in
 //   internal storage, and starts the host on a thread of its own. The window goes to the Vulkan backend's swapchain (dm_front_window); game controllers
 //   (KEYCODE_BUTTON_*, sticks, triggers, hat) are each a player of their own, the first one used player 1 (pad_slots.h); touches go to the game's touch screen and
 //   the touch gamepad is player 1's; shaking the device shakes player 1's controller and turning it turns the controller's six-axis sensor (the gyroscope);
@@ -2158,6 +2159,69 @@ static long sxsg_cpu_max_mhz(void) {
     }
     return hi;
 }
+static char g_log_dir[512];
+
+static int front_external_media_dir(ANativeActivity *act, char *out, size_t cap) {
+    if (!act || !act->env || !act->clazz || !out || cap == 0) return 0;
+    JNIEnv *env = act->env;
+    int ok = 0;
+    jclass ac = (*env)->GetObjectClass(env, act->clazz);
+    jobjectArray dirs = NULL;
+    jobject dir0 = NULL;
+    jclass fc = NULL;
+    jstring jpath = NULL;
+    if (ac) {
+        jmethodID mid = (*env)->GetMethodID(env, ac, "getExternalMediaDirs", "()[Ljava/io/File;");
+        if (!(*env)->ExceptionCheck(env) && mid) {
+            dirs = (jobjectArray)(*env)->CallObjectMethod(env, act->clazz, mid);
+            if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); dirs = NULL; }
+        } else if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        }
+    }
+    if (dirs && (*env)->GetArrayLength(env, dirs) > 0) {
+        dir0 = (*env)->GetObjectArrayElement(env, dirs, 0);
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); dir0 = NULL; }
+    }
+    if (dir0) {
+        fc = (*env)->GetObjectClass(env, dir0);
+        if (fc) {
+            jmethodID mkdirs = (*env)->GetMethodID(env, fc, "mkdirs", "()Z");
+            if (!(*env)->ExceptionCheck(env) && mkdirs) {
+                (void)(*env)->CallBooleanMethod(env, dir0, mkdirs);
+                if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+            } else if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionClear(env);
+            }
+            jmethodID get_path = (*env)->GetMethodID(env, fc, "getAbsolutePath", "()Ljava/lang/String;");
+            if (!(*env)->ExceptionCheck(env) && get_path) {
+                jpath = (jstring)(*env)->CallObjectMethod(env, dir0, get_path);
+                if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); jpath = NULL; }
+            } else if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionClear(env);
+            }
+        }
+    }
+    if (jpath) {
+        const char *utf = (*env)->GetStringUTFChars(env, jpath, NULL);
+        if (utf) {
+            size_t len = strlen(utf);
+            if (len > 0 && len < cap) {
+                memcpy(out, utf, len + 1);
+                ok = 1;
+            }
+            (*env)->ReleaseStringUTFChars(env, jpath, utf);
+        }
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    }
+    if (jpath) (*env)->DeleteLocalRef(env, jpath);
+    if (fc) (*env)->DeleteLocalRef(env, fc);
+    if (dir0) (*env)->DeleteLocalRef(env, dir0);
+    if (dirs) (*env)->DeleteLocalRef(env, dirs);
+    if (ac) (*env)->DeleteLocalRef(env, ac);
+    return ok;
+}
+
 __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActivity *act, void *saved, size_t saved_size) {
     (void)saved; (void)saved_size;
     g_act = act;
@@ -2173,9 +2237,17 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
     if (activity_class) (*env)->DeleteLocalRef(env, activity_class);
     snprintf(g_root, sizeof g_root, "%s", act->externalDataPath ? act->externalDataPath : act->internalDataPath);
-    char p[700];
-    snprintf(p, sizeof p, "%s/log.txt", g_root); char prev[720]; snprintf(prev, sizeof prev, "%s/log.prev.txt", g_root); rename(p, prev);
-    if (!freopen(p, "w", stderr)) __android_log_print(ANDROID_LOG_ERROR, "dmhost", "cannot write %s", p);
+    if (!front_external_media_dir(act, g_log_dir, sizeof g_log_dir) || access(g_log_dir, W_OK | X_OK) != 0)
+        snprintf(g_log_dir, sizeof g_log_dir, "%s", g_root);
+    char p[700]; char prev[720];
+    snprintf(p, sizeof p, "%s/log.txt", g_log_dir); snprintf(prev, sizeof prev, "%s/log.prev.txt", g_log_dir); rename(p, prev);
+    if (!freopen(p, "w", stderr)) {
+        if (strcmp(g_log_dir, g_root) != 0) {
+            snprintf(g_log_dir, sizeof g_log_dir, "%s", g_root);
+            snprintf(p, sizeof p, "%s/log.txt", g_log_dir); snprintf(prev, sizeof prev, "%s/log.prev.txt", g_log_dir); rename(p, prev);
+        }
+        if (!freopen(p, "w", stderr)) __android_log_print(ANDROID_LOG_ERROR, "dmhost", "cannot write %s", p);
+    }
     setvbuf(stderr, NULL, _IOLBF, 0);
     setenv("DM_ROOT", g_root, 1);
     snprintf(p, sizeof p, "%s/RomFS", g_root); setenv("DM_ROMFS", p, 0);
@@ -2332,7 +2404,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
           LOG("[therm-prof] enabled (5 s interval, therm_prof.tsv + DM_VK_PASS_TIMES=%s)",
               getenv("DM_VK_PASS_TIMES") ? getenv("DM_VK_PASS_TIMES") : "0");
       } }
-    LOG("NX2A host on Android: files %s, RomFS %s, saves %s", g_root, getenv("DM_ROMFS"), act->internalDataPath);
+    LOG("NX2A host on Android: files %s, logs %s, RomFS %s, saves %s", g_root, g_log_dir, getenv("DM_ROMFS"), act->internalDataPath);
     pthread_t t; pthread_create(&t, NULL, input_thread, NULL); pthread_detach(t);
     // The game's main thread: a 16 MB stack mapped here and handed over whole (pthread_attr_setstack), so the range pthread_getattr_np reports, which
     // svcQueryMemory gives the game as its main thread stack (hle_svc.c), is exactly mapped memory: IL2CPP's garbage collector scans that range from
