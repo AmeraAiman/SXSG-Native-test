@@ -105,6 +105,12 @@ void dm_oe_set_launch_param(int prev_program, const void *param, size_t n) {
     }
     pthread_mutex_unlock(&g_lp_lock);
 }
+int dm_oe_prev_program(void) {
+    pthread_mutex_lock(&g_lp_lock);
+    int p = g_prev_program;
+    pthread_mutex_unlock(&g_lp_lock);
+    return p;
+}
 HLE_FORCE("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", "launch parameter forwarded from ExecuteProgram", unsigned, h_oe_PopLaunchParam, size_t *out, void *buf, size_t n) {
     pthread_mutex_lock(&g_lp_lock);
     if (!g_launch_param_has) {

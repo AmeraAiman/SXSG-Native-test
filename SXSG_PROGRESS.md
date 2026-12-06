@@ -376,3 +376,18 @@ git fetch upstream && git log --oneline main..upstream/main
 - **Трассировка переходов Sonic <-> Shadow (`hle_oe.c`, `front_android.c`, `GameActivity.java`)**:
   - Добавлены логи `[switch-trace]` на вызовы `oe::ExecuteProgram`, `TryPopLaunchParameter`, `dm_front_execute_program`, `on_destroy`, возврат `host_thread`, и детальные этапы `openCompanionProgram` в `logcat` (`NX2A`).
 - **Тесты и APK**: `perf_android == opt49 OK`, `loader.c unchanged OK`, сортировка `settings.tsv` (`394` записи), `119/119` в 21 наборе (`OK`); `libdmhost.so` (`2165 KB`, `198/198`), `SonicXShadowGenerations-shadow120-1080-opt53-prof.apk` (`versionCode=58`, `187694961` байт, v2 verified, `ZIP_STORED checked=9 bad=[]`, SHA-256 `10d5530af93541de3a2450e68629f8391b49f5816c7b4f5f8f8a292aecd16b1d`), скопирован в `/sdcard/SonicXShadowGenerations-shadow120-1080-opt53-prof.apk`.
+
+## Сборка opt54 (versionCode=59, 2026-12-06, релиз)
+- **Исправление искажений HDR-взрыва пушки в ARK Act 1 и восстановление `FAST_SSSS`**:
+  - По видео `opt53-prof` установлено, что пересвет пушки в ARK (`#FFFF00`) вызывало принудительное включение `DM_VK_FP16=1` (переполнение half-float HDR на яркой вспышке), а отключение `DM_SXS_FAST_SSSS` лишь добавляло ~8–13 мс/кадр GPU-нагрузки.
+  - В `nxnative/dm/android/front_android.c` (`ANativeActivity_onCreate`) возвращены `setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);` и `setenv("DM_SXS_FAST_SSSS", "1", 0);`.
+  - В `graphics_diagnostics_start()` убран принудительный `setenv("DM_VK_PASS_TIMES", "1", 1);`, чтобы случайный флаг `graphics_diagnostics=1` в `settings.txt` не ломал tile-binning (GMEM) на Adreno 830.
+- **Исправление перехода Sonic -> Shadow (`hle_oe.c`, `hle_account.c`)**:
+  - В Sonic (`main+0x1d72e48`) выход через `exit(0)` -> `nn::diag::abort` происходил из-за того, что `nn::account::PopOpenUsers` всегда возвращал `0` пользователей и оставлял внутренний флаг `[x19, #27] == 0`.
+  - В `hle_oe.c` добавлена функция `dm_oe_prev_program(void)`, а в `hle_account.c` (`h_acc_PopOpen`) при запуске из другой программы (`dm_oe_prev_program() >= 0`) однократно выдаётся 1 открытый локальный пользователь (`k_uid`, `HANDLE_MAGIC`), при холодном старте с HOME (`prev_program == -1`) поведение `*n = 0` сохранено.
+- **Более холодный `High` в полных 1080p без снижения render scale (`loader.c`)**:
+  - В `dm_game_quality_patch()` на всех пресетах отключён `VolumetricShadow` (`0x166d448u`, `0x1699810u`, `0x1699820u`), а каскады теней на `Medium` и `High` ограничены 2 каскадами (`512x512x2(cached)` и `1024x1024x2(cached)` соответственно).
+  - Сохранены `perf_android == opt49`, `PCACHE_ABI=11`, `DM_VK_DYN_SSBO=0` и `!im->novl` (точечные огни объектов на `High` работают).
+- **Тесты, APK и установка**:
+  - `perf_android == opt49 OK`, сортировка `settings.tsv` (`394` записи), `120/120` в 21 наборе (`OK`, включая `test_opt54_release_ark_fp16_popopen_cool_high`).
+  - Релизная сборка `libdmhost.so` (`2165 KB`, `198/198`), `SonicXShadowGenerations-shadow120-1080-opt54.apk` (`versionCode=59`, `187694961` байт, v2 verified, `ZIP_STORED checked=9 bad=[]`, SHA-256 `8e201a3710353f482912d31ca469ee1b038c861b88867b278e50ef3d8ff86186`), скопирован в `/sdcard/SonicXShadowGenerations-shadow120-1080-opt54.apk`, установлен на устройство через `pm install -r` (`Success`, `versionCode=59`).

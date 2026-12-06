@@ -2,6 +2,7 @@
 // Online accounts (network service account / Nintendo Account authorization / tokens) are out of scope and uniformly return RES_FAIL; the async context's completion event fires immediately.
 // Environment switch: DM_NICK=nickname (default Player).
 #include "hle.h"
+#include <stdatomic.h>
 
 typedef struct { uint64_t v[2]; } Uid;                 // nn::account::Uid, 16 bytes
 typedef struct { uint64_t v[3]; } UserHandle;          // nn::account::UserHandle, 24 bytes
@@ -25,8 +26,20 @@ HLE_FORCE("_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSetti
     (void)settings; *out = k_uid; return RES_OK;
 }
 // Take the users the system opened on the application's behalf (Mario 1.2.1 asks this first and falls back to TryOpenPreselectedUser on 0; the game only reads the count, not the return value):
-// the host has no such users and returns 0, so the game opens the preselected user itself, as in v0
-HLE_FORCE("_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi", "users opened by the system: none (the game falls back to the preselected user)", void, h_acc_PopOpen, int *n, UserHandle *out, int max) { (void)out; (void)max; *n = 0; }
+// return 0 on cold boot from HOME, and 1 open user once when launched from another program via ExecuteProgram so Sonic knows Shadow is the caller and switches back cleanly instead of exit(0).
+extern __attribute__((weak)) int dm_oe_prev_program(void);
+static _Atomic int g_acc_popped;
+HLE_FORCE("_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi", "users pushed by previous program via ExecuteProgram (0 on cold launch from HOME)", void, h_acc_PopOpen, int *n, UserHandle *out, int max) {
+    if (&dm_oe_prev_program && dm_oe_prev_program() >= 0 && out && max > 0 && !atomic_exchange(&g_acc_popped, 1)) {
+        out[0].v[0] = k_uid.v[0];
+        out[0].v[1] = k_uid.v[1];
+        out[0].v[2] = HANDLE_MAGIC;
+        *n = 1;
+        LOG("[switch-trace] account::PopOpenUsers -> 1 (from prev=%d)", dm_oe_prev_program());
+        return;
+    }
+    *n = 0;
+}
 // Hand the open users to the next program of a multi-program application (Octopath Traveler 0 imports it with oe::ExecuteProgram): the host runs one program, so there is nothing to hand over
 HLE_FORCE("_ZN2nn7account13PushOpenUsersEv", "hand the open users to the next program: the host runs only this one", void, h_acc_PushOpen, void) {}
 HLE_FORCE("_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE", "user preselected at launch; always the local user (returns bool)", unsigned, h_acc_TryOpenPre, UserHandle *h) {

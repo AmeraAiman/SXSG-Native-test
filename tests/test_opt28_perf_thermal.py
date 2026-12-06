@@ -579,10 +579,10 @@ class TestOpt28SxsgDefaults(unittest.TestCase):
         self.assertIn('setenv("DM_VK_SETSPLIT", "1", 0);', src)
         self.assertIn('setenv("DM_VK_CB_DRAWS", "0", 0);', src)
         self.assertIn('setenv("DM_GPU_TURBO", "off", 0);', src)
-        self.assertIn('setenv("DM_VK_FP16", "1", 0);', src)
+        self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_VK_PQ_MAX", "2", 0);', src)
-        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', src)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', src)
         self.assertIn('setenv("DM_YIELD_BACKOFF", "250:300", 0);', src)
         self.assertIn('setenv("DM_SPIN_POLL", "300", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_AO", "1", 0);', src)
@@ -1120,38 +1120,38 @@ int main(void) {
         {0x1694828u, 0x2a1f03e8u, 0x39400348u, 0x39400348u}, // FxLightScatteringParameter->enable
         {0x1694e5cu, 0x2a1f03e8u, 0x3940b348u, 0x3940b348u}, // FxFogParameter->heightFog.enable
         {0x16ecc38u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002a8u}, // GodrayJob
-        {0x166d448u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // VolumetricShadow UpdateEnable
-        {0x1699810u, 0x2a1f03e9u, 0x2a1f03e9u, 0x39400109u}, // VolumetricShadow scatter #1
-        {0x1699820u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u}, // VolumetricShadow scatter #2
+        {0x166d448u, 0x2a1f03e1u, 0x2a1f03e1u, 0x2a1f03e1u}, // VolumetricShadow UpdateEnable (off on all tiers)
+        {0x1699810u, 0x2a1f03e9u, 0x2a1f03e9u, 0x2a1f03e9u}, // VolumetricShadow scatter #1 (off on all tiers)
+        {0x1699820u, 0x2a1f03e8u, 0x2a1f03e8u, 0x2a1f03e8u}, // VolumetricShadow scatter #2 (off on all tiers)
         {0x173568cu, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // Shadow UBO FxShadowMapParameter->enable
-        {0x17356a8u, 0x52800089u, 0x52800049u, 0x52800089u}, // Shadow UBO max cascades mov
-        {0x17356acu, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // Shadow UBO max cascades cmp
+        {0x17356a8u, 0x52800089u, 0x52800049u, 0x52800049u}, // Shadow UBO max cascades mov
+        {0x17356acu, 0x7100111fu, 0x7100091fu, 0x7100091fu}, // Shadow UBO max cascades cmp
         {0x1735bc4u, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // Shadow cascade split loop enable
-        {0x1735bfcu, 0x52800089u, 0x52800049u, 0x52800089u}, // Shadow cascade split loop mov
-        {0x1735c00u, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // Shadow cascade split loop cmp
+        {0x1735bfcu, 0x52800089u, 0x52800049u, 0x52800049u}, // Shadow cascade split loop mov
+        {0x1735c00u, 0x7100111fu, 0x7100091fu, 0x7100091fu}, // Shadow cascade split loop cmp
         {0x173813cu, 0x2a1f03e8u, 0x39400508u, 0x39400508u}, // ShadowMapRenderJob::UpdateEnable enable
         {0x17388a0u, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // ShadowMapRenderJob::Execute enable
         {0x16ebb2cu, 0x2a1f03e8u, 0x39400508u, 0x39400508u}, // enable_shadow shader bool
-        {0x17389a4u, 0xb24002b5u, 0xb24006b5u, 0xb2400eb5u}, // Shadow cascades mask (0/2/4)
-        {0x1738998u, 0x92400135u, 0x92400535u, 0x92400d35u},
-        {0x1738960u, 0x52800029u, 0x52800049u, 0x52800089u},
-        {0x1738964u, 0x7100051fu, 0x7100091fu, 0x7100111fu},
+        {0x17389a4u, 0xb24002b5u, 0xb24006b5u, 0xb24006b5u}, // Shadow cascades mask (0/2/2)
+        {0x1738998u, 0x92400135u, 0x92400535u, 0x92400535u},
+        {0x1738960u, 0x52800029u, 0x52800049u, 0x52800049u},
+        {0x1738964u, 0x7100051fu, 0x7100091fu, 0x7100091fu},
         {0x1738a40u, 0xaa1f03e2u, 0xaa1503e2u, 0xaa1503e2u}, // ShadowMapRenderJob cascade mask arg (0 on Low)
         {0x173c7bcu, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // ShadowModelRenderJob enable
         {0x173138cu, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // ShadowCacheModelRenderJob enable
         {0x17286ccu, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // CachedShadowMap UBO cascadeCount=0.0f on Low
-        {0x17286e8u, 0x52800089u, 0x52800049u, 0x52800089u}, // CachedShadowMap UBO max cascades mov w9,#2
-        {0x17286ecu, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // CachedShadowMap UBO max cascades cmp w8,#2
+        {0x17286e8u, 0x52800089u, 0x52800049u, 0x52800049u}, // CachedShadowMap UBO max cascades mov w9,#2
+        {0x17286ecu, 0x7100111fu, 0x7100091fu, 0x7100091fu}, // CachedShadowMap UBO max cascades cmp w8,#2
         {0x17289ecu, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // CachedShadowMap split loop enable=0
-        {0x1728a14u, 0x52800089u, 0x52800049u, 0x52800089u}, // CachedShadowMap split loop mov w9,#2
-        {0x1728a18u, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // CachedShadowMap split loop cmp w8,#2
+        {0x1728a14u, 0x52800089u, 0x52800049u, 0x52800049u}, // CachedShadowMap split loop mov w9,#2
+        {0x1728a18u, 0x7100111fu, 0x7100091fu, 0x7100091fu}, // CachedShadowMap split loop cmp w8,#2
         {0x172a894u, 0x2a1f03e8u, 0x39400508u, 0x39400508u}, // CachedShadowMap GPU pass skip
-        {0x172a8bcu, 0x52800089u, 0x52800049u, 0x52800089u}, // CachedShadowMap max cascades mov w9,#2
-        {0x172a8c4u, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // CachedShadowMap cache cascades cmp w8,#2
-        {0x172a8d0u, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // CachedShadowMap draw cascades cmp w8,#2
+        {0x172a8bcu, 0x52800089u, 0x52800049u, 0x52800049u}, // CachedShadowMap max cascades mov w9,#2
+        {0x172a8c4u, 0x7100111fu, 0x7100091fu, 0x7100091fu}, // CachedShadowMap cache cascades cmp w8,#2
+        {0x172a8d0u, 0x7100111fu, 0x7100091fu, 0x7100091fu}, // CachedShadowMap draw cascades cmp w8,#2
         {0x172c2d0u, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // CachedShadowMap submit loop skip
-        {0x172c2f0u, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // CachedShadowMap submit loop cmp w8,#2
-        {0x172c2f4u, 0x52800089u, 0x52800049u, 0x52800089u}, // CachedShadowMap submit loop mov w9,#2
+        {0x172c2f0u, 0x7100111fu, 0x7100091fu, 0x7100091fu}, // CachedShadowMap submit loop cmp w8,#2
+        {0x172c2f4u, 0x52800089u, 0x52800049u, 0x52800049u}, // CachedShadowMap submit loop mov w9,#2
         {0x128f044u, 0xf2c02008u, 0xf2c04008u, 0xf2c08008u}, // Shadow size 256/512/1024
         {0x128f04cu, 0x52802008u, 0x52804008u, 0x52808008u},
         {0x0520740u, 0x52802016u, 0x52804016u, 0x52808016u},
@@ -2301,10 +2301,10 @@ class TestOpt50AudioHighLightsThermal(unittest.TestCase):
         self.assertIn('DM_VK_DYN_SSBO\tbool\t0\t', tsv_src)
         self.assertIn('&& !im->novl &&', desc_src)
         sxsg_block = csrc.between(front_src, 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)', 'g_program_index =')
-        self.assertIn('setenv("DM_VK_FP16", "1", 0);', sxsg_block)
+        self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', sxsg_block)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', sxsg_block)
         self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', sxsg_block)
-        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', sxsg_block)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', sxsg_block)
         self.assertIn('PCACHE_ABI=11', pc_src)
         self.assertIn('g_soc_c >= 76', perf_src)
         self.assertIn('g_bat_c >= 40', perf_src)
@@ -2417,8 +2417,8 @@ class TestOpt53ReleaseArkSwitchThermal(unittest.TestCase):
 
         # 1. ARK cannon fix + High object lights preserved + PCACHE_ABI=11 preserved
         sxsg_block = csrc.between(front_src, 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)', 'g_program_index =')
-        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', sxsg_block)
-        self.assertIn('setenv("DM_VK_FP16", "1", 0);', sxsg_block)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', sxsg_block)
+        self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', sxsg_block)
         self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', sxsg_block)
         self.assertIn('else if (op == 83) { *lo = 3u; *hi = n >= 4u ? 4u : 3u; }', csrc.between(shader_src, 'static void spv_fp16_op_range(', 'static uint32_t *spv_fp16_relax_ex('))
         self.assertIn('for (int iter = 0; iter < 16; iter++)', csrc.between(shader_src, 'static uint32_t *spv_fp16_relax_ex(', 'static uint32_t *spv_fp16_relax('))
@@ -2526,6 +2526,74 @@ int main(void) {{
         self.assertIn('openCompanionProgram enter:', java_src)
         self.assertIn('openCompanionProgram launched target=', java_src)
         self.assertIn('openCompanionProgram exit:', java_src)
+
+    def test_opt54_release_ark_fp16_popopen_cool_high(self):
+        import re
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
+        oe_src = (ROOT / 'nxnative/dm/host/hle_oe.c').read_text(encoding='utf-8')
+        acc_src = (ROOT / 'nxnative/dm/host/hle_account.c').read_text(encoding='utf-8')
+
+        # 1. Flagship ARK fix (FP16 off, SSSS fast on, diagnostics no forced DM_VK_PASS_TIMES)
+        sxsg_block = csrc.between(front_src, 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)', 'g_program_index =')
+        self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', sxsg_block)
+        self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', sxsg_block)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', sxsg_block)
+        diag_fn = csrc.between(front_src, 'static void graphics_diagnostics_start(', 'static const int TARGET_FPS[]')
+        self.assertNotIn('DM_VK_PASS_TIMES', diag_fn)
+
+        # 2. Cooler 1080p High preset (1024x1024x2 cached shadows + VolumetricShadow off), still 71 Shadow + 4 Sonic words
+        qual_fn = csrc.between(loader_src, 'void dm_game_quality_patch(int preset) {', 'void load_modules(')
+        sh_body, so_body = qual_fn.split('} else {')
+        self.assertEqual(len(re.findall(r'\{main,\s*0x[0-9a-fA-F]+u?,', sh_body)), 71)
+        self.assertEqual(len(re.findall(r'\{main,\s*0x[0-9a-fA-F]+u?,', so_body)), 4)
+        self.assertIn('1024x1024x2(cached)', sh_body)
+
+        # 3. Sonic <-> Shadow PopOpenUsers handshake
+        self.assertIn('int dm_oe_prev_program(void)', oe_src)
+        self.assertIn('dm_oe_prev_program', acc_src)
+
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        uid_defs = csrc.between(acc_src, 'static const Uid k_uid =', '\nHLE_FORCE("_ZN2nn7account10InitializeEv"')
+        pop_fn = csrc.between(acc_src, 'extern __attribute__((weak)) int dm_oe_prev_program(void);', 'HLE_FORCE("_ZN2nn7account13PushOpenUsersEv"')
+        harness = f'''
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef struct {{ uint64_t v[2]; }} Uid;
+typedef struct {{ uint64_t v[3]; }} UserHandle;
+#define LOG(...) do {{ if (0) printf(__VA_ARGS__); }} while (0)
+#define HLE_FORCE(sym, desc, ret, name, ...) static ret name(__VA_ARGS__)
+static int mock_prev = -1;
+{uid_defs}
+{pop_fn}
+int dm_oe_prev_program(void) {{ return mock_prev; }}
+int main(void) {{
+    int n = 99;
+    UserHandle uh[2] = {{0}};
+    mock_prev = -1;
+    h_acc_PopOpen(&n, uh, 2);
+    assert(n == 0);
+
+    mock_prev = 0;
+    h_acc_PopOpen(&n, uh, 2);
+    assert(n == 1 && uh[0].v[0] == k_uid.v[0] && uh[0].v[1] == k_uid.v[1] && uh[0].v[2] == HANDLE_MAGIC);
+    h_acc_PopOpen(&n, uh, 2);
+    assert(n == 0);
+    return 0;
+}}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt54_') as tmp:
+            c = Path(tmp) / 'opt54.c'
+            exe = Path(tmp) / 'opt54'
+            c.write_text(harness, encoding='utf-8')
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
 
 if __name__ == '__main__':

@@ -286,7 +286,6 @@ static void graphics_diagnostics_start(void) {
     setenv("DM_VK_LOG_UPLOADS", "1", 1);
     setenv("DM_VK_LOG_SPARSE", "1", 1);
     setenv("DM_VK_MEM_DIAG", "1", 1);
-    setenv("DM_VK_PASS_TIMES", "1", 1);
     setenv("DM_VK_PRESENT_EXTENTS", "1", 0);
     // Frame dumps perform synchronous GPU readback. Keep them opt-in via
     // env.txt so ordinary timing captures do not stall a loading transition.
@@ -2202,9 +2201,9 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_PIN_REPLAY", "perf", 0);
         setenv("DM_PIN_GUEST", "perf", 0);
         setenv("DM_NVN_ASYNC", "1", 0);
-        setenv("DM_VK_FP16", "1", 0);
+        setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);
         setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);
-        setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);
+        setenv("DM_SXS_FAST_SSSS", "1", 0);
         setenv("DM_SXS_FAST_AO", "1", 0);
         setenv("DM_VK_SWAP_IMAGES", "3", 0);
         setenv("DM_VK_PQ_MAX", "2", 0);
