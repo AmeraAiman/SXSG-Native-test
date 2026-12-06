@@ -1140,7 +1140,19 @@ int main(void) {
         {0x1738a40u, 0xaa1f03e2u, 0xaa1503e2u, 0xaa1503e2u}, // ShadowMapRenderJob cascade mask arg (0 on Low)
         {0x173c7bcu, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // ShadowModelRenderJob enable
         {0x173138cu, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // ShadowCacheModelRenderJob enable
-        {0x172ee6cu, 0x2a1f03e8u, 0x3941b108u, 0x3941b108u}, // CachedShadowMapRenderJob enable
+        {0x17286ccu, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // CachedShadowMap UBO cascadeCount=0.0f on Low
+        {0x17286e8u, 0x52800089u, 0x52800049u, 0x52800089u}, // CachedShadowMap UBO max cascades mov w9,#2
+        {0x17286ecu, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // CachedShadowMap UBO max cascades cmp w8,#2
+        {0x17289ecu, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // CachedShadowMap split loop enable=0
+        {0x1728a14u, 0x52800089u, 0x52800049u, 0x52800089u}, // CachedShadowMap split loop mov w9,#2
+        {0x1728a18u, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // CachedShadowMap split loop cmp w8,#2
+        {0x172a894u, 0x2a1f03e8u, 0x39400508u, 0x39400508u}, // CachedShadowMap GPU pass skip
+        {0x172a8bcu, 0x52800089u, 0x52800049u, 0x52800089u}, // CachedShadowMap max cascades mov w9,#2
+        {0x172a8c4u, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // CachedShadowMap cache cascades cmp w8,#2
+        {0x172a8d0u, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // CachedShadowMap draw cascades cmp w8,#2
+        {0x172c2d0u, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // CachedShadowMap submit loop skip
+        {0x172c2f0u, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // CachedShadowMap submit loop cmp w8,#2
+        {0x172c2f4u, 0x52800089u, 0x52800049u, 0x52800089u}, // CachedShadowMap submit loop mov w9,#2
         {0x128f044u, 0xf2c02008u, 0xf2c04008u, 0xf2c08008u}, // Shadow size 256/512/1024
         {0x128f04cu, 0x52802008u, 0x52804008u, 0x52808008u},
         {0x0520740u, 0x52802016u, 0x52804016u, 0x52808016u},
@@ -1151,6 +1163,11 @@ int main(void) {
         {0x0520690u, 0x2901a689u, 0x2901a689u, 0xf9000688u},
         {0x166bc1cu, 0x52802008u, 0x52804008u, 0xb9400428u},
         {0x166bc2cu, 0x52802008u, 0x52804008u, 0xb9400828u},
+        {0x174e22cu, 0x2a1f03e8u, 0x39404108u, 0x39404108u}, // FxRenderOption->enableLocalLight=0 on Low
+        {0x174ce58u, 0x2a1f03e8u, 0x2a1f03e8u, 0xb9401508u}, // FxRenderOption->localLightShadowCount=0 on Low/Med
+        {0x174b810u, 0x1e2703e8u, 0xbd402508u, 0xbd402508u}, // u_ibl_param.x = 0.0f on Low
+        {0x174bf24u, 0xa9007d1fu, 0xa9007d1fu, 0xa900250au}, // g_probe_count = {0,0} on Low/Med
+        {0x1695394u, 0xb9001d1fu, 0xb9001d16u, 0xb9001d16u}, // enable_ibl_plus_directional_specular = 0 on Low
     };
     size_t nsh = sizeof sh_cases / sizeof sh_cases[0];
     for (size_t i = 0; i < nsh; i++) wr32(m, sh_cases[i].off, sh_cases[i].high);
@@ -1312,12 +1329,18 @@ class TestOpt39QualityAndDescriptorCache(unittest.TestCase):
             0x173813c: 0x39400508, 0x17388a0: 0x39400509, 0x16ebb2c: 0x39400508,
             0x17389a4: 0xb2400eb5, 0x1738998: 0x92400d35,
             0x1738960: 0x52800089, 0x1738964: 0x7100111f, 0x1738a40: 0xaa1503e2,
-            0x173c7bc: 0x39400509, 0x173138c: 0x39400509, 0x172ee6c: 0x3941b108,
+            0x173c7bc: 0x39400509, 0x173138c: 0x39400509,
+            0x17286cc: 0x39400509, 0x17286e8: 0x52800089, 0x17286ec: 0x7100111f,
+            0x17289ec: 0x39400509, 0x1728a14: 0x52800089, 0x1728a18: 0x7100111f,
+            0x172a894: 0x39400508, 0x172a8bc: 0x52800089, 0x172a8c4: 0x7100111f, 0x172a8d0: 0x7100111f,
+            0x172c2d0: 0x39400509, 0x172c2f0: 0x7100111f, 0x172c2f4: 0x52800089,
             0x128f044: 0xf2c08008, 0x128f04c: 0x52808008,
             0x0520740: 0x52808016, 0x0520748: 0xf2c08015,
             0x0520684: 0xf9400268, 0x0520688: 0xb9400a69,
             0x052068c: 0xb9001289, 0x0520690: 0xf9000688,
             0x166bc1c: 0xb9400428, 0x166bc2c: 0xb9400828,
+            0x174e22c: 0x39404108, 0x174ce58: 0xb9401508, 0x174b810: 0xbd402508,
+            0x174bf24: 0xa900250a, 0x1695394: 0xb9001d16,
         }
         for off, want in sh_expected.items():
             got = struct.unpack_from('<I', sh_data, off)[0]
@@ -1725,10 +1748,10 @@ class TestOpt44LiveQualityPresets(unittest.TestCase):
         front_src = FRONT_SRC.read_text(encoding='utf-8')
         tex_src = (ROOT / 'nxnative/dm/android/gfx_vk_tex.c').read_text(encoding='utf-8')
 
-        self.assertIn('game_code_word words[80] = {0};', loader_src)
+        self.assertIn('game_code_word words[128] = {0};', loader_src)
         qual_fn = csrc.between(loader_src, 'void dm_game_quality_patch(int preset) {', 'void load_modules(')
         sh_body, so_body = qual_fn.split('} else {')
-        self.assertEqual(len(re.findall(r'\{main,\s*0x[0-9a-fA-F]+u?,', sh_body)), 60)
+        self.assertEqual(len(re.findall(r'\{main,\s*0x[0-9a-fA-F]+u?,', sh_body)), 77)
         self.assertEqual(len(re.findall(r'\{main,\s*0x[0-9a-fA-F]+u?,', so_body)), 4)
 
         self.assertIn('vk_tex_set_quality(p);', front_src)
@@ -1740,6 +1763,82 @@ class TestOpt44LiveQualityPresets(unittest.TestCase):
         # Preserve Shadow Act Select shadow model / repeating sampler maxLod = 0.0f clamp.
         self.assertIn('dm_program_index() == 0 && !unclamped', tex_src)
         self.assertIn('ci.maxLod = 0.0f;', tex_src)
+
+
+class TestOpt45CachedShadowAndLiveLightingPresets(unittest.TestCase):
+    def test_opt45_cached_shadow_and_live_lighting_words(self):
+        import re
+        loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
+        qual_fn = csrc.between(loader_src, 'void dm_game_quality_patch(int preset) {', 'void load_modules(')
+        sh_body, so_body = qual_fn.split('} else {')
+
+        self.assertIn('game_code_word words[128] = {0};', qual_fn)
+        self.assertIn('off(cached+all)', qual_fn)
+        self.assertIn('512x512x2(cached)', qual_fn)
+
+        sh_entries = re.findall(r'\{main,\s*(0x[0-9a-fA-F]+)u?,\s*([^,]+),\s*\{([^}]+)\}\}', sh_body)
+        so_entries = re.findall(r'\{main,\s*(0x[0-9a-fA-F]+)u?,\s*([^,]+),\s*\{([^}]+)\}\}', so_body)
+        self.assertEqual(len(sh_entries), 77)
+        self.assertEqual(len(so_entries), 4)
+
+        sh_offs = {int(o, 16) for o, _, _ in sh_entries}
+        cached_shadow_offs = {
+            0x17286cc, 0x17286e8, 0x17286ec,
+            0x17289ec, 0x1728a14, 0x1728a18,
+            0x172a894, 0x172a8bc, 0x172a8c4, 0x172a8d0,
+            0x172c2d0, 0x172c2f0, 0x172c2f4,
+        }
+        lighting_offs = {0x174e22c, 0x174ce58, 0x174b810, 0x174bf24, 0x1695394}
+        self.assertTrue(cached_shadow_offs.issubset(sh_offs))
+        self.assertTrue(lighting_offs.issubset(sh_offs))
+        self.assertNotIn(0x172ee6c, sh_offs)
+
+        TEXT_END = 0x18426d0
+        self.assertTrue(all(o + 4 <= TEXT_END for o in sh_offs))
+        pages = {o & ~0x3fff for o in sh_offs}
+        self.assertLess(len(pages), 64)
+
+        # No collisions with fps/render patches
+        fps_render = csrc.between(loader_src, 'void dm_game_fps_patch(', 'void dm_game_quality_patch(')
+        fr_offs = {int(m, 16) for m in re.findall(r'0x([0-9a-fA-F]+)u?', fps_render)}
+        self.assertEqual(sh_offs & fr_offs, set())
+
+        # Verify every single word against real binaries + preset wants in was[]
+        shadow_bin = ROOT / '.work/sxsg-input/01005EA01C0FC000_build/android/patched_v0/main.patched.bin'
+        sonic_bin = ROOT / '.work/sxsg-sonic-input/01005EA01C0FC001_build/android/patched_v0/main.patched.bin'
+        if shadow_bin.exists() and sonic_bin.exists():
+            sh_data = shadow_bin.read_bytes()
+            so_data = sonic_bin.read_bytes()
+            for blob, entries in ((sh_data, sh_entries), (so_data, so_entries)):
+                for off_s, expr, was_s in entries:
+                    off = int(off_s, 16)
+                    was = [int(x.strip().rstrip('u'), 16) for x in was_s.split(',')]
+                    actual = struct.unpack_from('<I', blob, off)[0]
+                    self.assertIn(actual, was, f'+{off:#x}: {actual:#x} not in {was}')
+                    expr_py = re.sub(r'(0x[0-9a-fA-F]+)u', r'\1', expr.strip())
+                    parts = [x.strip() for x in re.split(r'[?:]', expr_py)]
+                    for p in (0, 1, 2):
+                        if len(parts) == 3:
+                            val = int(parts[1], 16) if eval(parts[0], {'preset': p}) else int(parts[2], 16)
+                        elif len(parts) == 5:
+                            val = int(parts[1], 16) if eval(parts[0], {'preset': p}) else (int(parts[3], 16) if eval(parts[2], {'preset': p}) else int(parts[4], 16))
+                        else:
+                            self.fail(f'Unexpected expr: {expr}')
+                        self.assertIn(val, was, f'+{off:#x} preset={p}: {val:#x} not in {was}')
+
+            # Verify zero collisions with sites/gates/cuts/fixups
+            patched_dir = shadow_bin.parent
+            used = set()
+            for fn in ('main.sites.tsv', 'main.gates.tsv', 'main.cuts.tsv', 'main.fixups.tsv'):
+                fp = patched_dir / fn
+                if fp.exists():
+                    for line in fp.read_text(encoding='utf-8').splitlines():
+                        if not line.strip() or line.startswith('#'):
+                            continue
+                        tok = line.split()[0]
+                        if tok.lower().startswith('0x'):
+                            used.add(int(tok, 16))
+            self.assertEqual(sh_offs & used, set())
 
 
 if __name__ == '__main__':
