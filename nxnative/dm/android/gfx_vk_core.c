@@ -2132,6 +2132,8 @@ static void pass_spike_flush(void) {
 }
 static void *completion_main(void *a) {
     (void)a; pthread_setname_np(pthread_self(), "dm-vk-complete");
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     for (;;) {
         pthread_mutex_lock(&g_cmu);
         while (!g_ch) pthread_cond_wait(&g_ccv, &g_cmu);

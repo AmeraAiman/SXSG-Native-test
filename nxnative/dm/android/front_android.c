@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/system_properties.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -385,7 +386,9 @@ static void graphics_quality_init(int quality_setting) {
         graphics_quality_apply(p, 0);
     } else {
         long max_mhz = sxsg_cpu_max_mhz();
-        int def_preset = (max_mhz > 0 && max_mhz < 2600) ? 0 : 2;
+        int def_preset = (max_mhz > 0 && max_mhz < 2600) ? 0
+                       : (max_mhz > 0 && max_mhz < 3150) ? 1
+                       : 2;
         graphics_quality_apply(def_preset, 0);
     }
 }
@@ -852,6 +855,9 @@ static void menu_drag(const ov_ctl *m, float x, float y, float W, float H) {   /
 // When the last used controller goes, the overlay can return and vibration returns to the phone ----
 static void *pad_watch(void *a) {
     JavaVM *vm = a; JNIEnv *E; pthread_setname_np(pthread_self(), "padwatch");
+    setpriority(PRIO_PROCESS, 0, 10);
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     if ((*vm)->AttachCurrentThread(vm, &E, NULL) != JNI_OK) { LOG("[RED] [input] cannot attach to the Java VM: attached controllers are not watched"); return NULL; }
     jclass cID = (*E)->FindClass(E, "android/view/InputDevice");
     jmethodID mIds = cID ? (*E)->GetStaticMethodID(E, cID, "getDeviceIds", "()[I") : NULL, mGet = cID ? (*E)->GetStaticMethodID(E, cID, "getDevice", "(I)Landroid/view/InputDevice;") : NULL;
@@ -929,6 +935,9 @@ static int zone_is_soc(const char *t) {
 }
 static void *temp_watch(void *a) {
     JavaVM *vm = a; JNIEnv *E = NULL; pthread_setname_np(pthread_self(), "tempwatch");
+    setpriority(PRIO_PROCESS, 0, 10);
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     char zones[64][64], sub_zones[64][64]; int nz = 0, nsub = 0;
     for (int i = 0; i < 200 && nz < 64; i++) {   // the chip's zones the app can read
         char p[96], t[48] = {0}; snprintf(p, sizeof p, "/sys/class/thermal/thermal_zone%d/type", i); FILE *f = fopen(p, "r"); if (!f) { if (errno == ENOENT) break; continue; }
@@ -1917,20 +1926,20 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         long max_mhz = sxsg_cpu_max_mhz();
         int low_clock = max_mhz > 0 && max_mhz < 2600;
         setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);
-        if (low_clock) setenv("DM_VK_LRZ_TOUCH", "0", 0);
+        setenv("DM_VK_LRZ_TOUCH", "0", 0);
         setenv("DM_VK_SETSPLIT", "1", 0);
-        setenv("DM_VK_CB_DRAWS", low_clock ? "128" : "0", 0);
+        setenv("DM_VK_CB_DRAWS", "0", 0);
         setenv("DM_VK_FDZ", "0", 0);
         setenv("DM_VK_BC_DRAW", "2", 0);
         setenv("DM_ADAPTIVE_FPS", "0", 0);
         setenv("DM_NVN_CPU_TEX2D_FIRST_USE", "1", 0);
-        setenv("DM_GPU_TURBO", low_clock ? "auto" : "off", 0);
+        setenv("DM_GPU_TURBO", "off", 0);
         setenv("DM_PIN_REPLAY", "perf", 0);
         setenv("DM_PIN_GUEST", "perf", 0);
         setenv("DM_NVN_ASYNC", "1", 0);
         setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);
         setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);
-        setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);
+        setenv("DM_SXS_FAST_SSSS", "1", 0);
         setenv("DM_SXS_FAST_AO", "1", 0);
         setenv("DM_VK_SWAP_IMAGES", "3", 0);
         setenv("DM_VK_PQ_MAX", "2", 0);
@@ -1965,10 +1974,12 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
               setenv("DM_SVC_SPIN", low_clock ? "0" : "1", 0);
               setenv("DM_SVC_SPIN_US", low_clock ? "0" : "8", 0);
           } else {
-              // Shadow Generations: 30 worker threads — disable SVC busy-spin and map thread QoS by priority.
+              // Shadow Generations: 30 worker threads — disable SVC busy-spin, tighten yield/spin backoff, and map thread QoS by priority.
               setenv("DM_SVC_SPIN", "0", 0);
               setenv("DM_SVC_SPIN_US", "0", 0);
               setenv("DM_QOS_MAP", "1", 0);
+              setenv("DM_YIELD_BACKOFF", "250:300", 0);
+              setenv("DM_SPIN_POLL", "300", 0);
           }
           LOG("SXSG CPU max %ld MHz (%s): spin=%s/%s qos_map=%s pin_guest=%s lrz=%s cb_draws=%s pq_max=%s turbo=%s motion=%s shake=%s",
               max_mhz, low_clock ? "mid/low" : "flagship",

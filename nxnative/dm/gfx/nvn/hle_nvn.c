@@ -725,8 +725,8 @@ NVN(nvnSyncWait, NVNsyncWaitResult, const NVNsync *s, uint64_t timeout) {
     if (!o->fenced) { spin_polls = 0; SEQ("syncwait %p unfenced", (void *)s); return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED; }
     if (nvn_fence_wait(o->fence, 0)) { spin_polls = 0; SEQ("syncwait %p kind %u already", (void *)s, o->fenced); return NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED; }
     if (timeout == 0) {
-        if ((++spin_polls & 15u) == 0) sched_yield();
-        if (spin_polls >= 256 && (spin_polls & 31u) == 0) usleep(50);
+        if ((++spin_polls & 7u) == 0) sched_yield();
+        if (spin_polls >= 32 && (spin_polls & 7u) == 0) usleep(50);
         SEQ("syncwait %p kind %u poll -> 0", (void *)s, o->fenced);
         return NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED;
     }

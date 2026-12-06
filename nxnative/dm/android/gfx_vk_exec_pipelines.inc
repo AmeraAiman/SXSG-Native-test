@@ -112,10 +112,13 @@ static struct { uint64_t h; pkey k; VkPipeline p; } g_pipe_l1[PIPE_L1];
 // DM_VK_ASYNC_PIPE=0 (live): every pipeline is built at once
 #define PIPE_PENDING ((VkPipeline)(uintptr_t)2)
 enum { APQ = 256 };
+extern __attribute__((weak)) void dm_perf_guest_thread(void);
 static pkey g_apq[APQ]; static int g_apq_h, g_apq_t, g_apq_on;   // queued keys (a draw left out counts as skipped for no pipeline)
 static pthread_mutex_t g_apq_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_apq_cv = PTHREAD_COND_INITIALIZER;
 static void *async_pipe_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk async pipe");
+    setpriority(PRIO_PROCESS, 0, 10);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     for (;;) {
         pthread_mutex_lock(&g_apq_mu); while (g_apq_h == g_apq_t) pthread_cond_wait(&g_apq_cv, &g_apq_mu);
         pkey k = g_apq[g_apq_t % APQ]; g_apq_t++; pthread_mutex_unlock(&g_apq_mu);
@@ -189,6 +192,8 @@ enum { PREC_Q = 64 };
 static pkey g_precq[PREC_Q]; static int g_precq_n, g_precw_on; static pthread_mutex_t g_precq_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_precq_cv = PTHREAD_COND_INITIALIZER;
 static void *pipe_record_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk pipe record"); static pkey b[PREC_Q];
+    setpriority(PRIO_PROCESS, 0, 15);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     for (;;) {
         pthread_mutex_lock(&g_precq_mu); while (!g_precq_n) pthread_cond_wait(&g_precq_cv, &g_precq_mu);
         int n = g_precq_n; memcpy(b, g_precq, sizeof *b * (size_t)n); g_precq_n = 0; pthread_mutex_unlock(&g_precq_mu);
@@ -205,7 +210,6 @@ static void pipe_record(const pkey *k) {   // (under g_pipe_mu: only queued here
 }
 extern __attribute__((weak)) void dm_android_temps(int *soc, int *bat);
 extern __attribute__((weak)) int dm_android_thermal_status(void);
-extern __attribute__((weak)) void dm_perf_guest_thread(void);
 static pkey *g_pw; static size_t g_pw_n; static volatile size_t g_pw_next, g_pw_done;
 static void *prewarm_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk prewarm");
@@ -239,11 +243,12 @@ static void *prewarm_thread(void *arg) {
         pthread_mutex_unlock(&g_pipe_mu);
         static size_t compiled;
         size_t c = __atomic_add_fetch(&compiled, 1, __ATOMIC_RELAXED);
-        if ((c & 7u) == 0 && (dm_android_temps || dm_android_thermal_status)) {
+        if ((c & 1u) == 0 && (dm_android_temps || dm_android_thermal_status)) {
             int soc = -1000, bat = -1000, ts = dm_android_thermal_status ? dm_android_thermal_status() : -1;
             if (dm_android_temps) dm_android_temps(&soc, &bat);
-            if (soc >= 78 || bat >= 41 || ts >= 3) { struct timespec sl = {0, 40000000}; nanosleep(&sl, NULL); }
-            else if (soc >= 70 || bat >= 39 || ts >= 2) { struct timespec sl = {0, 12000000}; nanosleep(&sl, NULL); }
+            if (soc >= 74 || bat >= 39 || ts >= 2) { struct timespec sl = {0, 80000000}; nanosleep(&sl, NULL); }
+            else if (soc >= 65 || bat >= 37 || ts >= 1) { struct timespec sl = {0, 25000000}; nanosleep(&sl, NULL); }
+            else { struct timespec sl = {0, 4000000}; nanosleep(&sl, NULL); }
         }
 finished:;
         // Count every consumed record, including ones already built by the
@@ -271,7 +276,8 @@ static void prewarm_start(void) {
     g_prec = fopen(path, "wb"); if (g_prec) { fwrite(hdr, sizeof hdr, 1, g_prec); if (g_pw_n) fwrite(g_pw, sizeof(pkey), g_pw_n, g_prec); fflush(g_prec); }
     if (!g_pw_n || getenv("DM_VK_NOPREWARM")) { VKLOG("prewarm: %zu pipelines recorded%s", g_pw_n, g_pw_n ? ", off (DM_VK_NOPREWARM)" : ""); return; }
     long nc = sysconf(_SC_NPROCESSORS_ONLN);
-    int nt = (nc >= 8 && vk_sys_ram_mb() > 6656) ? 2 : 1;
+    int sxsg = (DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull;
+    int nt = (!sxsg && nc >= 8 && vk_sys_ram_mb() > 6656) ? 2 : 1;
     const char *pte = getenv("DM_VK_PREWARM_THREADS");
     if (pte && atoi(pte) > 0) nt = atoi(pte) > 4 ? 4 : atoi(pte);
     VKLOG("prewarm: %zu recorded pipelines on %d threads", g_pw_n, nt);

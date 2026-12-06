@@ -465,11 +465,12 @@ static void *compute_warm(void *arg) {
         else if (!had || had == (VkPipeline)1) nvn_hm_put(&g_cpipes, ck, p);
         else { raced++; vkDestroyPipeline(V.dev, p, NULL); }
         pthread_mutex_unlock(&g_cpipe_mu);
-        if ((made & 3) == 0 && (dm_android_temps || dm_android_thermal_status)) {
+        if (dm_android_temps || dm_android_thermal_status) {
             int soc = -1000, bat = -1000, ts = dm_android_thermal_status ? dm_android_thermal_status() : -1;
             if (dm_android_temps) dm_android_temps(&soc, &bat);
-            if (soc >= 78 || bat >= 41 || ts >= 3) { struct timespec sl = {0, 40000000}; nanosleep(&sl, NULL); }
-            else if (soc >= 70 || bat >= 39 || ts >= 2) { struct timespec sl = {0, 12000000}; nanosleep(&sl, NULL); }
+            if (soc >= 74 || bat >= 39 || ts >= 2) { struct timespec sl = {0, 80000000}; nanosleep(&sl, NULL); }
+            else if (soc >= 65 || bat >= 37 || ts >= 1) { struct timespec sl = {0, 25000000}; nanosleep(&sl, NULL); }
+            else { struct timespec sl = {0, 5000000}; nanosleep(&sl, NULL); }
         }
     }
     VKLOG("compute pipelines made ahead (%s): %d of %d compute shaders in %.0f ms; %d duplicate builds, %d failed", use_rec ? "recorded" : "bundle", made, n, (tick() - t0) / 1e6, raced, failed);

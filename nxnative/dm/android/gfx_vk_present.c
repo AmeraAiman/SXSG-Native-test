@@ -1130,6 +1130,19 @@ static uint64_t pace_desired(double period) {   // the frame's desired present t
     g_pace_target = t;
     return t - g_refresh_ns / 2;
 }
+extern __attribute__((weak)) void dm_android_temps(int *soc, int *bat);
+extern __attribute__((weak)) int dm_android_thermal_status(void);
+static int present_is_warm(void) {
+    static int64_t last_ns; static int cached;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t now = (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
+    if (now - last_ns < 2000000000ll) return cached;
+    last_ns = now;
+    int soc = -1000, bat = -1000, st = dm_android_thermal_status ? dm_android_thermal_status() : -1;
+    if (dm_android_temps) dm_android_temps(&soc, &bat);
+    cached = (soc > -100 && soc >= 72) || (bat > -100 && bat >= 39) || st >= 2;
+    return cached;
+}
 static void present_window(vkimg_t *im, const int crop[4], double period, uint64_t ticket) {   // period: the game's frame period (s); < 0 for a redraw (ticket 0)
     uint32_t k = g_pi++ % 8;
     vkWaitForFences(V.dev, 1, &g_pfence[k], 1, UINT64_MAX);
@@ -1212,7 +1225,7 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
                                         borders ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, {.color = {{0, 0, 0, 1}}}};
         VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, out_ext}, 1, 0, 1, &ca, NULL, NULL};
         float sharp = cas_sharp();
-        int fsr_idx = sharp <= 0.0f ? 0 : cas_want_easu(cw, ch, dw, dh) ? 2 : 1;
+        int fsr_idx = sharp <= 0.0f ? 0 : (!present_is_warm() && cas_want_easu(cw, ch, dw, dh)) ? 2 : 1;
         float fsr_mode = (float)fsr_idx;
         float rot_flag = direct_rot ? (g_pre == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? 1.0f : -1.0f) : 0.0f;
         if (V.has_dynrender) {
@@ -1380,6 +1393,8 @@ static _Atomic int g_redraw;
 void dm_overlay_redraw(void) { atomic_store(&g_redraw, 1); pthread_mutex_lock(&g_pq_mu); pthread_cond_broadcast(&g_pq_cv); pthread_mutex_unlock(&g_pq_mu); }
 static void *present_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk present");
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     typeof(g_pq[0]) last = {0};
     for (;;) {
         pthread_mutex_lock(&g_pq_mu);

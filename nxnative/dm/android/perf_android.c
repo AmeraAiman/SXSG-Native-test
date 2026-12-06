@@ -63,7 +63,7 @@ static int shown_late(void);
 static int turbo_auto(int on) {
     int soc = -1000, bat = -1000; dm_android_temps(&soc, &bat); int ts = dm_android_thermal_status();
     int has_temp = (soc > -100 || bat > -100 || ts >= 0);
-    if ((soc > -100 && soc >= 72) || (bat > -100 && bat >= 39) || ts >= 2) {
+    if ((soc > -100 && soc >= 68) || (bat > -100 && bat >= 38) || ts >= 2) {
         if (on) LOG("[perf] DM_GPU_TURBO=auto: off (SoC %d C, bat %d C, ts %d, GPU %.1f ms thermal guard)", soc, bat, ts, g_gpu_mean / 1e6);
         return 0;
     }
@@ -72,7 +72,7 @@ static int turbo_auto(int on) {
     if (!on) {
         if (!has_temp) return 0;
         if (g_gpu_mean < 4000000ll) return 0;
-        if ((soc > -100 && soc > 64) || (bat > -100 && bat > 37) || ts >= 1) return 0;
+        if ((soc > -100 && soc > 62) || (bat > -100 && bat > 36) || ts >= 1) return 0;
         int need = hi_rate
             ? (late >= 4 || (g_gpu_mean > (int64_t)g_game_period * 72 / 100))
             : (late >= 4 || (g_gpu_mean > 11000000ll && g_game_period > 0 && g_gpu_mean > (int64_t)g_game_period * 85 / 100));
@@ -167,7 +167,9 @@ static uint64_t task_ticks(int tid, int *warm) {
         if (name && name < c) {
             size_t len = (size_t)(c - name - 1);
             *warm = (len == sizeof("vk prewarm") - 1 && !memcmp(name + 1, "vk prewarm", len)) ||
-                    (len == sizeof("vk compute warm") - 1 && !memcmp(name + 1, "vk compute warm", len));
+                    (len == sizeof("vk compute warm") - 1 && !memcmp(name + 1, "vk compute warm", len)) ||
+                    (len == sizeof("tempwatch") - 1 && !memcmp(name + 1, "tempwatch", len)) ||
+                    (len == sizeof("padwatch") - 1 && !memcmp(name + 1, "padwatch", len));
         }
     }
     unsigned long long ut = 0, st = 0; int field = 2;
@@ -187,9 +189,9 @@ static void hint_threads_scan(int32_t self) {
         int sonic = dm_program_index() == 1;
         long hz = sysconf(_SC_CLK_TCK); double need = (sonic ? 0.08 : 0.15) * secs * (double)(hz > 0 ? hz : 100);
         static int damp = -1; if (damp < 0) { const char *e = getenv("DM_ADPF_THERM_DAMP"); damp = !(e && !atoi(e)); }
-        int warm_shadow = damp && !sonic && ((g_soc_c > -100 && g_soc_c >= 68) || (g_bat_c > -100 && g_bat_c >= 38) || g_therm_status >= 2);
+        int warm_shadow = damp && !sonic && ((g_soc_c > -100 && g_soc_c >= 76) || (g_bat_c > -100 && g_bat_c >= 40) || g_therm_status >= 2);
         int hot_soc = damp && ((g_soc_c > -100 && g_soc_c >= 86) || (g_bat_c > -100 && g_bat_c >= 43) || g_therm_status >= 3);
-        int max_extra = hot_soc ? (sonic ? 3 : 1) : (warm_shadow ? 1 : (sonic ? 7 : 3));
+        int max_extra = hot_soc ? (sonic ? 3 : 1) : (warm_shadow ? 2 : (sonic ? 7 : 3));
         for (int k = 0; k < max_extra; k++) {   // Sonic uses 15 worker threads (up to all 8 ADPF slots); Shadow uses 4
             int best = -1; uint64_t bu = 0;
             for (int i = 0; i < nc; i++) {
@@ -375,13 +377,13 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     int64_t cpu_w = w > pq ? w - pq : 0;
     int64_t gpu_w = g_frame_gpu > 0 ? g_frame_gpu : 0;
     int64_t rep_w = w, rep_cpu = cpu_w, rep_gpu = gpu_w;
-    if (!sonic && target > 0 && g_frame_replay > 0 && g_frame_replay < target * 40 / 100 && gpu_w < target * 85 / 100 && w <= target * 103 / 100) {
-        // Shadow's guest SleepThread pacing sits inside (t - g_prev_present - pq), inflating CPU ADPF work to ~16.6 ms at 60 FPS.
+    if (!sonic && target > 0 && g_frame_replay > 0 && g_frame_replay < target * 40 / 100 && gpu_w < target * 75 / 100 && w <= target * 102 / 100 && shown_late() <= 1) {
+        // Gently trim Shadow's guest SleepThread idle time so ADPF saves CPU voltage without dropping clocks below 60 FPS.
         int64_t est_cpu = g_frame_replay * 2;
-        if (est_cpu < target * 35 / 100) est_cpu = target * 35 / 100;
+        if (est_cpu < target * 72 / 100) est_cpu = target * 72 / 100;
         if (rep_cpu > est_cpu) rep_cpu = est_cpu;
         int64_t est_w = est_cpu > gpu_w ? est_cpu : gpu_w;
-        if (est_w < target * 60 / 100) est_w = target * 60 / 100;
+        if (est_w < target * 82 / 100) est_w = target * 82 / 100;
         if (rep_w > est_w) rep_w = est_w;
     }
     if (gpu_w > target * 80 / 100 && cpu_w < target * 70 / 100) {
@@ -392,18 +394,19 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     }
     static int damp = -1;
     if (damp < 0) { const char *e = getenv("DM_ADPF_THERM_DAMP"); damp = !(e && !atoi(e)); }
-    int warm_soc = (g_soc_c > -100 && g_soc_c >= (!sonic ? 68 : 76)) || (g_bat_c > -100 && g_bat_c >= (!sonic ? 38 : 39)) || g_therm_status >= 2;
+    int warm_soc = (g_soc_c > -100 && g_soc_c >= 76) || (g_bat_c > -100 && g_bat_c >= 40) || g_therm_status >= 2;
     int hot_soc = (g_soc_c > -100 && g_soc_c >= 86) || (g_bat_c > -100 && g_bat_c >= 43) || g_therm_status >= 3;
     if (damp && target > 0) {
         if (hot_soc) {
-            int64_t hcap = target * 88 / 100;
+            int64_t hcap = target * 104 / 100;
             if (rep_w > hcap) rep_w = hcap;
             if (rep_cpu > hcap) rep_cpu = hcap;
             if (rep_gpu > hcap) rep_gpu = hcap;
         } else if (warm_soc) {
-            if (rep_w > target) rep_w = target;
-            if (rep_cpu > target) rep_cpu = target;
-            if (rep_gpu > target) rep_gpu = target;
+            int64_t wcap = target * 112 / 100;
+            if (rep_w > wcap) rep_w = wcap;
+            if (rep_cpu > wcap) rep_cpu = wcap;
+            if (rep_gpu > wcap) rep_gpu = wcap;
         }
     }
     if (H.report2) {
@@ -421,9 +424,9 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     // Ignore idle/loading stalls (<1 ms GPU with low CPU) and >2.5x frame stalls so ADPF doesn't peg clocks unnecessarily.
     int idle_stall = g_frame_gpu < 1000000ll && cpu_w < target * 75 / 100;
     over = (!idle_stall && worst > thresh && w - pace < target * 250 / 100) ? over + 1 : 0;
-    bool want_cpu = cpu_w > target * 75 / 100;
+    bool want_cpu = sonic ? (cpu_w > target * 75 / 100) : (g_frame_replay > target * 45 / 100 || (w - pace > target * 115 / 100 && gpu_w < target * 80 / 100));
     bool want_gpu = g_frame_gpu > target * gpu_pct / 100;
-    int hot_shadow = !sonic && ((g_soc_c > -100 && g_soc_c >= 78) || (g_bat_c > -100 && g_bat_c >= 40) || g_therm_status >= 2);
+    int hot_shadow = !sonic && ((g_soc_c > -100 && g_soc_c >= 74) || (g_bat_c > -100 && g_bat_c >= 39) || g_therm_status >= 2) && shown_late() < 4;
     if (H.increase && !hot_shadow && !(damp && hot_soc) && over >= need_over && now - last > cool_ns && g_therm_status < 3 && (want_cpu || want_gpu)) {
         last = now; int r = H.increase(g_hint, want_cpu, want_gpu, "frame over its period");
         static int n; if (n++ < 5) LOG("[perf] ADPF load increase signalled (work %.1f ms, GPU %.1f ms, target %.1f ms)%s", w / 1e6, g_frame_gpu / 1e6, target / 1e6, r ? " refused" : "");

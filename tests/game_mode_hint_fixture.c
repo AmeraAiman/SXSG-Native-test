@@ -40,6 +40,7 @@ static void gpu_turbo(void) {}
 static void hint_threads_scan(int32_t tid) { (void)tid; }
 static int32_t gettid(void) { return 1; }
 static void adapt_frame(int64_t work, int64_t time) { (void)time; observed_work = work; }
+static int shown_late(void) { return 0; }
 /* PRODUCTION */
 int main(void) {
     unsetenv("DM_ADAPTIVE_FPS"); unsetenv("DM_FPS_PIN");

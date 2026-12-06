@@ -574,15 +574,17 @@ int main(void) {
 class TestOpt28SxsgDefaults(unittest.TestCase):
     def test_front_android_sxsg_defaults(self):
         src = FRONT_SRC.read_text(encoding='utf-8')
-        self.assertIn('if (low_clock) setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
+        self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
         self.assertIn('setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);', src)
         self.assertIn('setenv("DM_VK_SETSPLIT", "1", 0);', src)
-        self.assertIn('setenv("DM_VK_CB_DRAWS", low_clock ? "128" : "0", 0);', src)
-        self.assertIn('setenv("DM_GPU_TURBO", low_clock ? "auto" : "off", 0);', src)
+        self.assertIn('setenv("DM_VK_CB_DRAWS", "0", 0);', src)
+        self.assertIn('setenv("DM_GPU_TURBO", "off", 0);', src)
         self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_VK_PQ_MAX", "2", 0);', src)
-        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', src)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', src)
+        self.assertIn('setenv("DM_YIELD_BACKOFF", "250:300", 0);', src)
+        self.assertIn('setenv("DM_SPIN_POLL", "300", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_AO", "1", 0);', src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', src)
         self.assertIn('if (!strcmp(lt, "socd")) return 0;', src)
@@ -655,21 +657,21 @@ int main(void) {
     gpu_turbo();
     assert(g_turbo_on == 1 && mock_turbo_hw == 1);
 
-    // 4. Thermal guards: off on SoC >= 72, bat >= 39, or ts >= 2
-    mock_soc = 72; gpu_turbo();
+    // 4. Thermal guards: off on SoC >= 68, bat >= 38, or ts >= 2
+    mock_soc = 68; gpu_turbo();
     assert(g_turbo_on == 0 && mock_turbo_hw == 0);
-    // Does not re-enable while SoC > 64 or bat > 37 or ts >= 1
-    mock_soc = 66; gpu_turbo();
+    // Does not re-enable while SoC > 62 or bat > 36 or ts >= 1
+    mock_soc = 63; gpu_turbo();
     assert(g_turbo_on == 0);
-    mock_soc = 60; mock_bat = 38; gpu_turbo();
+    mock_soc = 60; mock_bat = 37; gpu_turbo();
     assert(g_turbo_on == 0);
     mock_bat = 36; mock_ts = 1; gpu_turbo();
     assert(g_turbo_on == 0);
 
-    // 5. Re-enables once cool (SoC 60, bat 36, ts 0), and turns off on bat >= 39 or ts >= 2
+    // 5. Re-enables once cool (SoC 60, bat 36, ts 0), and turns off on bat >= 38 or ts >= 2
     mock_ts = 0; gpu_turbo();
     assert(g_turbo_on == 1);
-    mock_bat = 39; gpu_turbo();
+    mock_bat = 38; gpu_turbo();
     assert(g_turbo_on == 0);
 
     // 6. AThermal-only fallback (no sysfs temps, ts only), and refused if no sensor at all (-1000, -1000, -1)
@@ -1268,7 +1270,7 @@ class TestOpt37SsssGuardAndAdpf(unittest.TestCase):
         self.assertIn('vk_sxs_ssss_frame_reset()', pres_src)
 
         self.assertIn('int idle_stall = g_frame_gpu < 1000000ll && cpu_w < target * 75 / 100;', perf_src)
-        self.assertIn('bool want_cpu = cpu_w > target * 75 / 100;', perf_src)
+        self.assertIn('bool want_cpu = sonic ? (cpu_w > target * 75 / 100) :', perf_src)
         self.assertNotIn('g_frame_gpu <= target * 70 / 100', perf_src)
         self.assertIn('int hot_shadow = !sonic', perf_src)
         self.assertIn('therm_pace_on = e && atoi(e) != 0;', perf_src)
@@ -1487,16 +1489,16 @@ int main(void) {
     setenv("DM_SXS_QUALITY", "1", 1);
     assert(cas_want_easu(1280, 720, 2400, 1080) == 1);  // Numeric Medium ("1") keeps EASU above 1.15x
 
-    // 3. ADPF thermal voltage-spike damping caps warm overrun to target and hot to 88% WITHOUT throttling FPS
+    // 3. ADPF thermal voltage-spike damping caps warm overrun to 112% and hot to 104% WITHOUT throttling FPS or hiding drops
     H.report = mock_rep; H.report2 = mock_rep2; H.wd_start = wd_start; H.wd_total = wd_total;
     H.wd_cpu = wd_cpu; H.wd_gpu = wd_gpu; H.increase = mock_inc;
     int64_t p120 = 8333333ll;
     g_soc_c = 78; g_bat_c = 38; g_therm_status = 2; g_frame_gpu = 15000000ll;
     hint_report(15000000ll, 2000000ll, 0, mock_now, p120);
-    assert(last_rep == p120 && last_gpu == p120);
+    assert(last_rep == p120 * 112 / 100 && last_gpu == p120 * 112 / 100);
     g_soc_c = 87; g_bat_c = 41; g_therm_status = 3; g_frame_gpu = 15000000ll;
     hint_report(15000000ll, 2000000ll, 0, mock_now, p120);
-    assert(last_rep == p120 * 88 / 100 && last_gpu == p120 * 88 / 100);
+    assert(last_rep == p120 * 104 / 100 && last_gpu == p120 * 104 / 100);
     // Thermal pace stays 0 (no FPS throttling)
     assert(dm_present_period_adapt((uint64_t)p120) == (uint64_t)p120);
     return 0;
@@ -1855,8 +1857,8 @@ class TestOpt46ThermalAdpfAndCleanPresets(unittest.TestCase):
         self.assertNotIn('0x1e2703e0u', qual_fn)
 
         perf_src = PERF_SRC.read_text(encoding='utf-8')
-        self.assertIn('g_soc_c >= 68', perf_src)
-        self.assertIn('g_bat_c >= 38', perf_src)
+        self.assertIn('g_soc_c >= 76', perf_src)
+        self.assertIn('g_bat_c >= 40', perf_src)
         self.assertIn('g_frame_replay < target * 40 / 100', perf_src)
 
         cc = shutil.which('cc') or shutil.which('clang')
@@ -1908,10 +1910,10 @@ int main(void) {
     H.report = mock_rep; H.report2 = mock_rep2; H.wd_start = wd_start; H.wd_total = wd_total;
     H.wd_cpu = wd_cpu; H.wd_gpu = wd_gpu; H.increase = mock_inc;
     int64_t p60 = 16666667ll;
-    // Shadow 60 FPS easy frame: guest SleepThread inflates w to 16.5 ms while replay is 2.5 ms & GPU is 7 ms.
+    // Shadow 60 FPS easy frame: gentle trim saves CPU voltage without dropping below 60 FPS (72% CPU / 82% total).
     g_frame_replay = 2500000ll; g_frame_gpu = 7000000ll;
     hint_report(16500000ll, 100000ll, 0, mock_now, p60);
-    assert(last_cpu <= p60 * 36 / 100 && last_rep <= p60 * 61 / 100);
+    assert(last_cpu == p60 * 72 / 100 && last_rep == p60 * 82 / 100);
     // Heavy Shadow CPU frame (replay = 12 ms) stays unclamped.
     g_frame_replay = 12000000ll; g_frame_gpu = 9000000ll;
     hint_report(16500000ll, 100000ll, 0, mock_now, p60);
@@ -1922,6 +1924,118 @@ int main(void) {
         with tempfile.TemporaryDirectory(prefix='nx2a_opt46_') as tmp:
             c = Path(tmp) / 'opt46.c'
             exe = Path(tmp) / 'opt46'
+            c.write_text(harness, encoding='utf-8')
+            csrc.pacing_files(tmp)
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I' + tmp, str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
+class TestOpt47ThermalCoolAndFpsRecovery(unittest.TestCase):
+    def test_opt47_adpf_recovery_no_false_turbo_and_cool_threads(self):
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        perf_src = PERF_SRC.read_text(encoding='utf-8')
+        present_src = (ROOT / 'nxnative/dm/android/gfx_vk_present.c').read_text(encoding='utf-8')
+        core_src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
+        pipe_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_pipelines.inc').read_text(encoding='utf-8')
+        xfb_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_xfb.inc').read_text(encoding='utf-8')
+        nvn_src = (ROOT / 'nxnative/dm/gfx/nvn/hle_nvn.c').read_text(encoding='utf-8')
+
+        # Mid-range default preset = Medium (1) for 2600..3149 MHz SoCs
+        self.assertIn('(max_mhz > 0 && max_mhz < 3150) ? 1', front_src)
+        # Prime-core pinning on background & Vulkan host helper threads
+        self.assertIn('"padwatch");\n    setpriority(PRIO_PROCESS, 0, 10);', front_src)
+        self.assertIn('"tempwatch");\n    setpriority(PRIO_PROCESS, 0, 10);', front_src)
+        self.assertIn('"vk present");\n    extern __attribute__((weak)) void dm_perf_guest_thread(void);', present_src)
+        self.assertIn('present_is_warm()', present_src)
+        self.assertIn('"dm-vk-complete");\n    extern __attribute__((weak)) void dm_perf_guest_thread(void);', core_src)
+        self.assertIn('"vk async pipe");\n    setpriority(PRIO_PROCESS, 0, 10);', pipe_src)
+        self.assertIn('"vk pipe record"); static pkey b[PREC_Q];\n    setpriority(PRIO_PROCESS, 0, 15);', pipe_src)
+        self.assertIn('int nt = (!sxsg && nc >= 8 && vk_sys_ram_mb() > 6656) ? 2 : 1;', pipe_src)
+        self.assertIn('80000000', pipe_src)
+        self.assertIn('80000000', xfb_src)
+        self.assertIn('if (spin_polls >= 32 && (spin_polls & 7u) == 0) usleep(50);', nvn_src)
+        for name in ('tempwatch', 'padwatch'):
+            self.assertIn(f'"{name}"', perf_src)
+
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        policy = csrc.between(perf_src, 'static const int64_t STEPS[]', '// The frame\'s replay')
+        hint_fn = csrc.between(perf_src, 'static void hint_report(', '// The frames\' time on screen')
+        harness = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#define DM_GAME_PROGRAM_ID 0x01005EA01C0FC000ull
+#define LOG(...) do { if (0) printf(__VA_ARGS__); } while (0)
+typedef struct APerformanceHintSession APerformanceHintSession;
+typedef struct AWorkDuration { int64_t s, tot, cpu, gpu; } AWorkDuration;
+static struct {
+    int (*report)(APerformanceHintSession *, int64_t);
+    int (*report2)(APerformanceHintSession *, AWorkDuration *);
+    void (*wd_start)(AWorkDuration *, int64_t), (*wd_total)(AWorkDuration *, int64_t);
+    void (*wd_cpu)(AWorkDuration *, int64_t), (*wd_gpu)(AWorkDuration *, int64_t);
+    int (*increase)(APerformanceHintSession *, bool, bool, const char *);
+} H;
+static APerformanceHintSession *g_hint = (APerformanceHintSession *)1;
+static AWorkDuration g_wd_obj, *g_wd = &g_wd_obj;
+static int64_t g_hint_target = 16666667ll, g_frame_gpu = 0, g_frame_replay = 0, g_gpu_mean = 0, g_temp_ts = 10000000000ll;
+static uint64_t g_game_period = 16666667ull;
+static int g_soc_c = 50, g_bat_c = 35, g_therm_status = 0, mock_late = 0, inc_calls = 0;
+static bool inc_cpu = false;
+static int64_t mock_now = 10000000000ll, last_rep = 0, last_cpu = 0, last_gpu = 0;
+static void dm_android_temps(int *soc, int *bat) { *soc = g_soc_c; *bat = g_bat_c; }
+static int dm_android_thermal_status(void) { return g_therm_status; }
+static int dm_program_index(void) { return 0; }
+static int shown_late(void) { return mock_late; }
+static void wd_start(AWorkDuration *d, int64_t v) { d->s = v; }
+static void wd_total(AWorkDuration *d, int64_t v) { d->tot = v; }
+static void wd_cpu(AWorkDuration *d, int64_t v) { d->cpu = v; }
+static void wd_gpu(AWorkDuration *d, int64_t v) { d->gpu = v; }
+static int mock_rep(APerformanceHintSession *s, int64_t v) { (void)s; last_rep = v; return 0; }
+static int mock_rep2(APerformanceHintSession *s, AWorkDuration *d) { (void)s; last_rep = d->tot; last_cpu = d->cpu; last_gpu = d->gpu; return 0; }
+static int mock_inc(APerformanceHintSession *s, bool c, bool g, const char *r) { (void)s; (void)g; (void)r; inc_calls++; inc_cpu = c; return 0; }
+''' + csrc.PACING_INCLUDE + policy + '\n' + hint_fn + r'''
+int main(void) {
+    (void)g_hint_target; (void)g_gpu_mean; (void)work_p95;
+    unsetenv("DM_FPS_PIN"); unsetenv("DM_THERMAL_PACE");
+    setenv("DM_ADAPTIVE_FPS", "0", 1);
+    game_mode_sync();
+    H.report = mock_rep; H.report2 = mock_rep2; H.wd_start = wd_start; H.wd_total = wd_total;
+    H.wd_cpu = wd_cpu; H.wd_gpu = wd_gpu; H.increase = mock_inc;
+    int64_t p60 = 16666667ll;
+
+    // 1. Comfortable 60 FPS Shadow frame: gentle 72%/82% trim (never starves below 60 FPS), AND SleepThread does NOT trigger H.increase(cpu=true).
+    g_soc_c = 55; g_bat_c = 35; g_therm_status = 0; mock_late = 0;
+    g_frame_replay = 2500000ll; g_frame_gpu = 7000000ll;
+    hint_report(16500000ll, 100000ll, 0, mock_now, p60);
+    assert(last_cpu == p60 * 72 / 100 && last_rep == p60 * 82 / 100);
+    for (int i = 0; i < 6; i++) {
+        mock_now += 2000000000ll;
+        hint_report(18000000ll, 100000ll, 0, mock_now, p60); // 108% < 115% and replay=2.5ms -> SleepThread jitter, no cpu turbo spike!
+    }
+    assert(inc_calls == 0);
+
+    // 2. When warm/hot and actually dropping frames (21 ms > 16.67 ms), report stays > target (112% warm / 104% hot) so ADPF recovers 60 FPS.
+    g_soc_c = 78; g_bat_c = 40; g_therm_status = 2; mock_late = 6;
+    g_frame_replay = 8000000ll; g_frame_gpu = 14000000ll;
+    hint_report(21000000ll, 1000000ll, 0, mock_now, p60);
+    assert(last_rep == p60 * 112 / 100 && last_gpu <= p60 * 112 / 100);
+    g_soc_c = 87; g_bat_c = 43; g_therm_status = 3; mock_late = 6;
+    g_frame_replay = 8000000ll; g_frame_gpu = 20000000ll;
+    hint_report(21000000ll, 1000000ll, 0, mock_now, p60);
+    assert(last_rep == p60 * 104 / 100 && last_gpu == p60 * 104 / 100);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt47_') as tmp:
+            c = Path(tmp) / 'opt47.c'
+            exe = Path(tmp) / 'opt47'
             c.write_text(harness, encoding='utf-8')
             csrc.pacing_files(tmp)
             res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I' + tmp, str(c), '-o', str(exe)], capture_output=True, text=True)
