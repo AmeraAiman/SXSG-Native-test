@@ -8,16 +8,22 @@ The game's Nintendo Switch arm64 binaries run natively on Android via a custom H
 
 ---
 
-## System Requirements
+## Estimated System Requirements
 
-| Requirement | Minimum | Recommended |
-|---|---|---|
-| **OS** | Android 10 (API 29)+, 64-bit (`arm64-v8a`) | Android 12+ (`arm64-v8a`) |
-| **CPU / SoC** | Mid-range arm64 SoC (e.g. Snapdragon 720G or equivalent; `Graphics: Low`, `540p`/`720p` + FSR) | Flagship arm64 SoC (Snapdragon 8 Gen 2 / 8 Gen 3 / 8 Elite for `1080p` 60 FPS Shadow / 120 FPS Sonic) |
-| **GPU & Driver** | Vulkan 1.1+ GPU — Adreno 618+ (bundled Mesa Turnip `libvulkan_freedreno.so` via `libadrenotools`) or Mali Vulkan 1.1+ | Adreno 740 / 830 with bundled Mesa Turnip |
-| **RAM** | 6 GB RAM (uses lazy multi-chunk pools + cold texture eviction) | 8–12+ GB RAM |
-| **Storage** | **15+ GB** free internal storage after extraction (both Program NCAs — **Shadow Generations** and **Sonic Generations** — are unpacked on-device) | **~20 GB** free internal storage recommended during first-run unpacking if the `.nsp` is stored locally |
-| **Game Files** | Legally dumped v0 (`1.00`) *Sonic X Shadow Generations* `.nsp` + `prod.keys` | Same |
+> Exact minimum hardware limits have not been exhaustively tested across all Android SoCs yet. **Adreno GPUs** using the bundled Mesa Turnip driver (`libvulkan_freedreno.so`) are the primary tested target; **Mali and other non-Adreno Vulkan 1.1+ GPUs are currently untested / experimental** and may experience graphical issues or reduced compatibility.
+
+- **OS:** Android 10 (API 29)+, 64-bit (`arm64-v8a`)
+- **CPU / SoC:** 64-bit `arm64-v8a` SoC (mid-range to flagship Snapdragon / Adreno recommended; exact minimum floor is unverified)
+- **GPU & Driver:** Vulkan 1.1+ — Adreno 6xx/7xx with bundled Mesa Turnip (`libvulkan_freedreno.so` via `libadrenotools`); Mali / Xclipse / PowerVR Vulkan 1.1+ are **untested / experimental**
+- **RAM:** 6+ GB RAM (8–12+ GB recommended)
+- **Storage:** **15+ GB** free internal storage after extraction (both Program NCAs — **Shadow Generations** and **Sonic Generations** — are unpacked on-device); **~20 GB** free recommended during first-run unpacking if the `.nsp` is stored locally
+- **Game Files:** Legally dumped v0 (`1.00`) *Sonic X Shadow Generations* `.nsp` + `prod.keys`
+
+### Suggested Starting Settings (Approximate)
+
+- **Mid-range Adreno:** `Graphics: Low`, `540p` or `720p`, `FSR: Low` or `High`, `FPS Cap: 30` or `60`
+- **Flagship Adreno (e.g. Snapdragon 8 Gen 2 / 8 Gen 3 / 8 Elite):** `Graphics: Medium` or `High`, `720p`–`1080p`, `FSR: Off` or `Low`, `FPS Cap: 60` (`120` in Sonic Generations)
+- **Mali / untested GPUs:** `Graphics: Low`, `540p` + `FSR: Low` as a conservative starting point (unverified)
 
 ---
 
@@ -37,13 +43,13 @@ The game's Nintendo Switch arm64 binaries run natively on Android via a custom H
   - Applies `RelaxedPrecision` (FP16) selectively to multi-render-target G-buffer shaders (`>= 3` color outputs, restoring ring/laser/emissive object lighting) while keeping single-target HDR shaders (`Bloom`, `Tonemap`, `Combine`, HDR explosion VFX — including the Space Colony ARK Act 1 cannon event) in pure FP32.
   - Preserves static SSBO descriptors (`DM_VK_DYN_SSBO=0`) and `!im->novl` RenderGraph aliasing safety alongside `DM_SXS_FAST_SSSS=1` direct diffuse-combine compute optimization.
 - **Low-Latency Audio, Display, Upscaling & Thermal Tuning**
-  - Bundled Mesa Turnip (`libvulkan_freedreno.so`) via `libadrenotools` plus Mali/Adreno compatibility, single `clock_nanosleep` timer sleep, 60 Hz display lock, low-latency 5 ms AAudio, off-Prime guest & helper thread affinity (`DM_PIN_GUEST=perf`), AMD FidelityFX **FSR 1.0** (`Off` / `Low` / `High` with EASU/RCAS and warm fallback), compact pause overlay menu, and custom Sonic & Shadow (Classic / Standard) touch layouts.
+  - Bundled Mesa Turnip (`libvulkan_freedreno.so`) via `libadrenotools` plus fallback system Vulkan 1.1+ path (Mali untested/experimental), single `clock_nanosleep` timer sleep, 60 Hz display lock, low-latency 5 ms AAudio, off-Prime guest & helper thread affinity (`DM_PIN_GUEST=perf`), AMD FidelityFX **FSR 1.0** (`Off` / `Low` / `High` with EASU/RCAS and warm fallback), compact pause overlay menu, and custom Sonic & Shadow (Classic / Standard) touch layouts.
 
 ---
 
 ## Quick Start (`SXSG-Native.apk`)
 
-1. Download **`SXSG-Native.apk`** from [GitHub Releases](../../releases) and install it on an arm64 Android device (Android 10+, Adreno with bundled Turnip or Mali Vulkan 1.1+).
+1. Download **`SXSG-Native.apk`** from [GitHub Releases](../../releases) and install it on an arm64 Android 10+ device (Adreno with bundled Turnip; Mali / non-Adreno Vulkan 1.1+ untested/experimental).
 2. Prepare a legally dumped **v0 (`1.00`) Sonic X Shadow Generations** `.nsp` and your `prod.keys` (**15+ GB** free internal storage required after extraction because **both Program NCAs** — Shadow Generations + Sonic Generations — are unpacked on-device; ~20 GB free recommended during first-run unpacking if the `.nsp` is also kept on the device).
 3. Launch **Sonic X Shadow Generations** — on first run, select your `.nsp` and `prod.keys`, then tap **Unpack**.
 4. Once unpacking completes, the game launches automatically (subsequent launches skip setup and boot directly into the game).
