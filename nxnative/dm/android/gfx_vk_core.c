@@ -1730,10 +1730,11 @@ void vk_img_barrier_nvn(VkCommandBuffer cb, int32_t bits) {
     if (!narrow_bar_on()) { vk_img_barrier_dedup(cb); return; }
     if (cb == tl_bar_cb && tl_bar_state == 1) return;
     if (cb == tl_bar_cb && tl_bar_state >= 2 && tl_bar_state <= 5) {
-        // NVN ORDER_INDIRECT_DATA (0x08), INVALIDATE_SHADER (0x20), or INVALIDATE_TEXTURE (0x40)
-        // after a clean graphics pass upgrades to state 2 (ALL_GRAPHICS narrow barrier) so
-        // indirect/storage/uniform reads stay ordered without a full ALL_COMMANDS pipeline drain.
-        if (tl_bar_state == 3 && (bits & (0x08 | 0x20 | 0x40))) tl_bar_state = 2;
+        // INVALIDATE_TEXTURE_DESCRIPTOR (0x40) needs full ALL_COMMANDS visibility for descriptor memory.
+        if (bits & 0x40) { vk_img_barrier_all(cb); return; }
+        // ORDER_INDIRECT_DATA (0x08), INVALIDATE_TEXTURE (0x10), INVALIDATE_SHADER (0x20),
+        // or INVALIDATE_ZCULL (0x80) after a clean graphics pass upgrades to state 2 (ALL_GRAPHICS).
+        if (tl_bar_state == 3 && (bits & (0x08 | 0x10 | 0x20 | 0x80))) tl_bar_state = 2;
         return;
     }
     vk_img_barrier_all(cb);

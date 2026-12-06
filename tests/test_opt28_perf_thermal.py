@@ -579,7 +579,7 @@ class TestOpt28SxsgDefaults(unittest.TestCase):
         self.assertIn('setenv("DM_VK_SETSPLIT", "1", 0);', src)
         self.assertIn('setenv("DM_VK_CB_DRAWS", "0", 0);', src)
         self.assertIn('setenv("DM_GPU_TURBO", low_clock ? "auto" : "off", 0);', src)
-        self.assertIn('setenv("DM_VK_FP16", "1", 0);', src)
+        self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_AO", "1", 0);', src)
@@ -1086,64 +1086,65 @@ int main(void) {
     m->size = 0x23f0000u;
     m->text_end = 0x23f0000u;
 
-    // 1. Shadow 3-tier presets (Low=0, Medium=1, High=2); Bloom (0x16fa398, 0x16fc234) and ping-pong
-    //    jobs (0x1702c20, 0x1701df0, 0x1726e20) must stay untouched.
+    // 1. Shadow 3-tier presets (Low=0, Medium=1, High=2); ping-pong jobs
+    //    (0x170a37c, 0x1701348, 0x170dc78, 0x171a4d0, 0x171a4e8, 0x1702c20, 0x1701df0, 0x1726e20)
+    //    must stay untouched so Low/Medium never ghost a static background frame.
     struct { uint32_t off, low, med, high; } sh_cases[] = {
-        {0x16d4cc8u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u},
-        {0x16d5b2cu, 0x2a1f03e8u, 0x2a1f03e8u, 0x39408108u},
-        {0x1706f8cu, 0x2a1f03e1u, 0x1a9f07e1u, 0x1a9f07e1u},
-        {0x1283338u, 0x2a1f03e1u, 0x1a9f07e1u, 0x1a9f07e1u},
-        {0x16cde34u, 0x2a1f03e9u, 0x394892a9u, 0x394892a9u},
-        {0x16f2f84u, 0x2a1f03e8u, 0x394002a8u, 0x394002a8u},
-        {0x16f2fa0u, 0x2a1f03e8u, 0x394002a8u, 0x394002a8u},
-        {0x171a4d0u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002a8u},
-        {0x171a4e8u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002a8u},
-        {0x16ecc38u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002a8u},
-        {0x170dc78u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u},
-        {0x166d448u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
-        {0x1699810u, 0x2a1f03e9u, 0x2a1f03e9u, 0x39400109u},
-        {0x1699820u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u},
-        {0x1701348u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u},
-        {0x17182acu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
-        {0x170a37cu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
-        {0x16f7ff8u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
-        {0x16fe014u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u},
-        {0x17389a4u, 0xb24002b5u, 0xb24006b5u, 0xb2400eb5u},
+        {0x16fa398u, 0x2a1f03e1u, 0x1a9f07e1u, 0x1a9f07e1u}, // BloomJob::UpdateEnable
+        {0x16fc234u, 0x2a1f03e9u, 0x39400129u, 0x39400129u}, // Tonemap FxBloomParameter->enable
+        {0x16d4cc8u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u}, // DeferredShadingJob enable_ssss
+        {0x16d5b2cu, 0x2a1f03e8u, 0x2a1f03e8u, 0x39408108u}, // DeferredShadingJob enable_ssss_trans
+        {0x17182acu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // SSAOJob::UpdateEnable
+        {0x17182bcu, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002a8u}, // SSAOJob valid-bit guard
+        {0x16d4cd4u, 0x2a1f03f3u, 0x2a1f03f3u, 0x39402013u}, // DeferredShadingJob enable_ao read
+        {0x16d5078u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400d08u}, // DeferredShadingJob SSAO type==11 read
+        {0x1706f8cu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // RLRJob::UpdateEnable
+        {0x1283338u, 0x2a1f03e1u, 0x1a9f07e1u, 0x1a9f07e1u}, // PlanarReflection
+        {0x16cde34u, 0x2a1f03e9u, 0x394892a9u, 0x394892a9u}, // CloudShadowJob
+        {0x16f2f84u, 0x2a1f03e8u, 0x394002a8u, 0x394002a8u}, // OcclusionCapsule #1
+        {0x16f2fa0u, 0x2a1f03e8u, 0x394002a8u, 0x394002a8u}, // OcclusionCapsule #2
+        {0x16e7148u, 0x140000bau, 0xb4001748u, 0xb4001748u}, // DeferredDecalJob skip
+        {0x16ecc38u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002a8u}, // GodrayJob
+        {0x166d448u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // VolumetricShadow UpdateEnable
+        {0x1699810u, 0x2a1f03e9u, 0x2a1f03e9u, 0x39400109u}, // VolumetricShadow scatter #1
+        {0x1699820u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u}, // VolumetricShadow scatter #2
+        {0x16f7ff8u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // DOF2Job
+        {0x16fe014u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // DirectionalRadialBlurJob
+        {0x17389a4u, 0xb24002b5u, 0xb24006b5u, 0xb2400eb5u}, // Shadow cascades mask (1/2/4)
         {0x1738998u, 0x92400135u, 0x92400535u, 0x92400d35u},
         {0x1738960u, 0x52800029u, 0x52800049u, 0x52800089u},
         {0x1738964u, 0x7100051fu, 0x7100091fu, 0x7100111fu},
-        {0x128f044u, 0xf2c04008u, 0xf2c04008u, 0xf2c08008u},
-        {0x128f04cu, 0x52804008u, 0x52804008u, 0x52808008u},
-        {0x0520740u, 0x52804016u, 0x52804016u, 0x52808016u},
-        {0x0520748u, 0xf2c04015u, 0xf2c04015u, 0xf2c08015u},
+        {0x128f044u, 0xf2c02008u, 0xf2c04008u, 0xf2c08008u}, // Shadow size 256/512/1024
+        {0x128f04cu, 0x52802008u, 0x52804008u, 0x52808008u},
+        {0x0520740u, 0x52802016u, 0x52804016u, 0x52808016u},
+        {0x0520748u, 0xf2c02015u, 0xf2c04015u, 0xf2c08015u},
         {0x0520684u, 0xb9400268u, 0xb9400268u, 0xf9400268u},
-        {0x0520688u, 0x52804009u, 0x52804009u, 0xb9400a69u},
+        {0x0520688u, 0x52802009u, 0x52804009u, 0xb9400a69u},
         {0x052068cu, 0xb9000a88u, 0xb9000a88u, 0xb9001289u},
         {0x0520690u, 0x2901a689u, 0x2901a689u, 0xf9000688u},
-        {0x166bc1cu, 0x52804008u, 0x52804008u, 0xb9400428u},
-        {0x166bc2cu, 0x52804008u, 0x52804008u, 0xb9400828u},
+        {0x166bc1cu, 0x52802008u, 0x52804008u, 0xb9400428u},
+        {0x166bc2cu, 0x52802008u, 0x52804008u, 0xb9400828u},
     };
     size_t nsh = sizeof sh_cases / sizeof sh_cases[0];
     for (size_t i = 0; i < nsh; i++) wr32(m, sh_cases[i].off, sh_cases[i].high);
-    wr32(m, 0x16fa398u, 0x1a9f07e1u);
-    wr32(m, 0x16fc234u, 0x39400129u);
-    wr32(m, 0x1702c20u, 0x1a9f07e1u);
-    wr32(m, 0x1701df0u, 0x1a9f07e1u);
-    wr32(m, 0x1726e20u, 0x1a9f07e1u);
+    struct { uint32_t off, val; } untouched[] = {
+        {0x170a37cu, 0x1a9f07e1u}, {0x1701348u, 0x39400108u}, {0x170dc78u, 0x39400108u},
+        {0x171a4d0u, 0x394002a8u}, {0x171a4e8u, 0x394002a8u},
+        {0x1702c20u, 0x1a9f07e1u}, {0x1701df0u, 0x1a9f07e1u}, {0x1726e20u, 0x1a9f07e1u},
+    };
+    for (size_t i = 0; i < sizeof untouched / sizeof untouched[0]; i++) wr32(m, untouched[i].off, untouched[i].val);
 
     dm_game_quality_patch(0);
     for (size_t i = 0; i < nsh; i++) assert(rd32(m, sh_cases[i].off) == sh_cases[i].low);
-    assert(rd32(m, 0x16fa398u) == 0x1a9f07e1u);
-    assert(rd32(m, 0x16fc234u) == 0x39400129u);
-    assert(rd32(m, 0x1702c20u) == 0x1a9f07e1u);
-    assert(rd32(m, 0x1701df0u) == 0x1a9f07e1u);
-    assert(rd32(m, 0x1726e20u) == 0x1a9f07e1u);
+    for (size_t i = 0; i < sizeof untouched / sizeof untouched[0]; i++) assert(rd32(m, untouched[i].off) == untouched[i].val);
 
     dm_game_quality_patch(1);
     for (size_t i = 0; i < nsh; i++) assert(rd32(m, sh_cases[i].off) == sh_cases[i].med);
+    for (size_t i = 0; i < sizeof untouched / sizeof untouched[0]; i++) assert(rd32(m, untouched[i].off) == untouched[i].val);
 
     dm_game_quality_patch(2);
     for (size_t i = 0; i < nsh; i++) assert(rd32(m, sh_cases[i].off) == sh_cases[i].high);
+    for (size_t i = 0; i < sizeof untouched / sizeof untouched[0]; i++) assert(rd32(m, untouched[i].off) == untouched[i].val);
 
     // Unexpected instruction prevents partial write.
     uint32_t save0 = sh_cases[0].high;
@@ -1264,13 +1265,16 @@ class TestOpt39QualityAndDescriptorCache(unittest.TestCase):
 
         sh_data = shadow_bin.read_bytes()
         sh_expected = {
+            0x16fa398: 0x1a9f07e1, 0x16fc234: 0x39400129,
             0x16d4cc8: 0x39400108, 0x16d5b2c: 0x39408108,
+            0x17182ac: 0x1a9f07e1, 0x17182bc: 0x394002a8,
+            0x16d4cd4: 0x39402013, 0x16d5078: 0x39400d08,
             0x1706f8c: 0x1a9f07e1, 0x1283338: 0x1a9f07e1,
             0x16cde34: 0x394892a9, 0x16f2f84: 0x394002a8, 0x16f2fa0: 0x394002a8,
-            0x171a4d0: 0x394002a8, 0x171a4e8: 0x394002a8, 0x16ecc38: 0x394002a8,
-            0x170dc78: 0x39400108, 0x166d448: 0x1a9f07e1, 0x1699810: 0x39400109,
-            0x1699820: 0x39400108, 0x1701348: 0x39400108, 0x17182ac: 0x1a9f07e1,
-            0x170a37c: 0x1a9f07e1, 0x16f7ff8: 0x1a9f07e1, 0x16fe014: 0x1a9f07e1,
+            0x16e7148: 0xb4001748,
+            0x16ecc38: 0x394002a8,
+            0x166d448: 0x1a9f07e1, 0x1699810: 0x39400109, 0x1699820: 0x39400108,
+            0x16f7ff8: 0x1a9f07e1, 0x16fe014: 0x1a9f07e1,
             0x17389a4: 0xb2400eb5, 0x1738998: 0x92400d35,
             0x1738960: 0x52800089, 0x1738964: 0x7100111f,
             0x128f044: 0xf2c08008, 0x128f04c: 0x52808008,
@@ -1421,6 +1425,10 @@ int main(void) {
     assert(cas_want_easu(1280, 720, 2400, 1080) == 1);  // > 1.15x on High
     setenv("DM_SXS_QUALITY", "low", 1);
     assert(cas_want_easu(1280, 720, 2400, 1080) == 0);  // Low preset skips 12-tap EASU
+    setenv("DM_SXS_QUALITY", "0", 1);
+    assert(cas_want_easu(1280, 720, 2400, 1080) == 0);  // Numeric Low ("0") skips 12-tap EASU
+    setenv("DM_SXS_QUALITY", "1", 1);
+    assert(cas_want_easu(1280, 720, 2400, 1080) == 1);  // Numeric Medium ("1") keeps EASU above 1.15x
 
     // 3. ADPF thermal voltage-spike damping caps warm overrun to target and hot to 88% WITHOUT throttling FPS
     H.report = mock_rep; H.report2 = mock_rep2; H.wd_start = wd_start; H.wd_total = wd_total;
@@ -1443,6 +1451,140 @@ int main(void) {
             c.write_text(harness, encoding='utf-8')
             csrc.pacing_files(tmp)
             res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I' + tmp, str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
+class TestOpt41Fixes(unittest.TestCase):
+    def test_nvn_barrier_bitmask_and_overlay_menu_fit(self):
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        core_src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
+        pres_src = (ROOT / 'nxnative/dm/android/gfx_vk_present.c').read_text(encoding='utf-8')
+        from porter.upstream import android_profile
+
+        nvn_fn = csrc.between(
+            core_src,
+            'void vk_img_barrier_nvn(',
+            'void vk_barrier_compute_before(',
+        )
+        ov_labels = csrc.between(
+            pres_src,
+            'static const char *const OVM_LABELS[OVM_N]',
+            'static void ov_menu_panel(',
+        )
+        harness = r'''
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "pixel_font.h"
+#include "pixel_font_latin1.h"
+#include "overlay_layout.h"
+
+int dm_menu_audio_available(void) { return 1; }
+int dm_overlay_custom(int l, int c, float *x, float *y, float *s) { (void)l; (void)c; (void)x; (void)y; *s = 1; return 0; }
+int dm_overlay_off(int l, int c) { (void)l; (void)c; return 0; }
+static float g_ov_s = 1.0f;
+float dm_overlay_scale(void) { return g_ov_s; }
+static const uint8_t *dm_overlay_font(void) { return PF_LATIN1; }
+static float cv_text_w(const char *s, int scale) { return (float)(pf_width(dm_overlay_font(), s) * scale); }
+''' + ov_labels + r'''
+typedef intptr_t VkCommandBuffer;
+static int g_narrow = 1, g_all_calls = 0;
+static int narrow_bar_on(void) { return g_narrow; }
+static VkCommandBuffer tl_bar_cb;
+static int tl_bar_state;
+static void vk_img_barrier_all(VkCommandBuffer cb) { (void)cb; tl_bar_state = 1; g_all_calls++; }
+static void vk_img_barrier_dedup(VkCommandBuffer cb) { if (cb != tl_bar_cb || tl_bar_state != 1) vk_img_barrier_all(cb); }
+''' + nvn_fn + r'''
+int main(void) {
+    (void)OVM_DRIVERS; (void)OVM_SCHEMES; (void)OVM_FSR_MODES; (void)OVM_QUALITIES;
+    // 1. NVN barrier bitmask: 0x10 and 0x80 upgrade state 3 -> 2; 0x40 falls back to all
+    tl_bar_cb = (VkCommandBuffer)1;
+    tl_bar_state = 3; g_all_calls = 0;
+    vk_img_barrier_nvn((VkCommandBuffer)1, 0x10);
+    assert(tl_bar_state == 2 && g_all_calls == 0);
+    tl_bar_state = 3;
+    vk_img_barrier_nvn((VkCommandBuffer)1, 0x80);
+    assert(tl_bar_state == 2 && g_all_calls == 0);
+    tl_bar_state = 3;
+    vk_img_barrier_nvn((VkCommandBuffer)1, 0x40);
+    assert(tl_bar_state == 1 && g_all_calls == 1);
+
+    // 2. Overlay menu fit across real phone & tablet resolutions with real pixel_font_latin1 widths
+    const float screens[][2] = {{1600, 720}, {2400, 1080}, {2712, 1220}, {3168, 1440}, {2560, 1600}};
+    for (unsigned s = 0; s < sizeof screens / sizeof screens[0]; s++) {
+        float W = screens[s][0], H = screens[s][1];
+        int l = ov_layout_for_size((int)W, (int)H);
+        g_ov_s = ov_fit_scale(OV_LAYOUTS[l], W, H, H >= 1440 ? 1.20f : H >= 1080 ? 1.15f : 1.0f);
+        float mr[4], r[4];
+        ov_menu_rect(W, H, mr);
+        float pw = floorf(mr[2] / 2) + 1, ph = floorf(mr[3] / 2) + 1;
+        if (pw > W / 2) pw = W / 2;
+        float mp[4] = {0, 0, pw, ph};
+        ov_menu_rowrect(mp, 0, r);
+        float rh = r[3], rw = r[2], gap = rh * 0.35f, sh = rh * 0.40f, sw = sh * 1.85f;
+        int is = (int)fmaxf(1, roundf(rh * 0.32f / PF_CAP));
+        float need = 0;
+        for (; is > 1; is--) {
+            need = 0;
+            for (int i = 0; i < OVM_RESUME; i++) {
+                float lw = cv_text_w(OVM_LABELS[i], is);
+                float cw = i == OVM_TARGET ? cv_text_w("120 FPS", is) + 2 * sh
+                         : i == OVM_DRIVER ? cv_text_w("System only", is) + 2 * sh
+                         : i == OVM_SCHEME ? cv_text_w("Standard", is) + 2 * sh
+                         : i == OVM_QUALITY ? cv_text_w("Medium", is) + 2 * sh
+                         : i == OVM_FSR ? cv_text_w("High", is) + 2 * sh
+                         : i == OVM_MODE ? cv_text_w(OVM_RESOLUTIONS[0], is) + 2 * sh
+                         : i == OVM_SCALE ? cv_text_w(OVM_SCALES[0], is) + 2 * sh
+                         : i == OVM_PAD ? 2 * (cv_text_w(OVM_PADS[0], is) + sh)
+                         : OVM_BUTTONS[i] ? cv_text_w(OVM_BUTTONS[i], is) + 2 * sh
+                         : sw + gap + cv_text_w("OFF", is);
+                need = fmaxf(need, i == OVM_OPACITY ? fmaxf(lw / 0.38f, cv_text_w("80%", is) / 0.14f) : lw + gap + cw + rh * 0.3f);
+            }
+            if (need <= rw && cv_text_w("Graphics", is) < rw / OVM_TABS - sh) break;
+        }
+        // Recompute at final `is`
+        need = 0;
+        for (int i = 0; i < OVM_RESUME; i++) {
+            float lw = cv_text_w(OVM_LABELS[i], is);
+            float cw = i == OVM_TARGET ? cv_text_w("120 FPS", is) + 2 * sh
+                     : i == OVM_DRIVER ? cv_text_w("System only", is) + 2 * sh
+                     : i == OVM_SCHEME ? cv_text_w("Standard", is) + 2 * sh
+                     : i == OVM_QUALITY ? cv_text_w("Medium", is) + 2 * sh
+                     : i == OVM_FSR ? cv_text_w("High", is) + 2 * sh
+                     : i == OVM_MODE ? cv_text_w(OVM_RESOLUTIONS[0], is) + 2 * sh
+                     : i == OVM_SCALE ? cv_text_w(OVM_SCALES[0], is) + 2 * sh
+                     : i == OVM_PAD ? 2 * (cv_text_w(OVM_PADS[0], is) + sh)
+                     : OVM_BUTTONS[i] ? cv_text_w(OVM_BUTTONS[i], is) + 2 * sh
+                     : sw + gap + cv_text_w("OFF", is);
+            need = fmaxf(need, i == OVM_OPACITY ? fmaxf(lw / 0.38f, cv_text_w("80%", is) / 0.14f) : lw + gap + cw + rh * 0.3f);
+        }
+        if (need > rw) {
+            fprintf(stderr, "%gx%g overflow: need=%.1f > rw=%.1f (is=%d)\n", W, H, need, rw, is);
+            return 1;
+        }
+    }
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt41_') as tmp:
+            tmp_p = Path(tmp)
+            (tmp_p / 'android_profile.h').write_text(android_profile.header(None), encoding='utf-8')
+            c = tmp_p / 'opt41.c'
+            exe = tmp_p / 'opt41'
+            c.write_text(harness, encoding='utf-8')
+            res = subprocess.run(
+                [cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers',
+                 f'-I{tmp}', f'-I{ROOT / "nxnative/dm/android"}', f'-I{ROOT / "nxnative/dm/host"}',
+                 str(c), '-lm', '-o', str(exe)],
+                capture_output=True, text=True
+            )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             res = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
