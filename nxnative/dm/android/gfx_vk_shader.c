@@ -528,21 +528,22 @@ static void spv_fp16_op_range(uint32_t op, uint32_t n, uint32_t *lo, uint32_t *h
 }
 static uint32_t *spv_fp16_relax_ex(uint32_t *w, uint32_t *nw_io, int is_cs) {
     static int on = -1, on_cs = -1;
-    if (on < 0) { const char *e = getenv("DM_VK_FP16"); on = !(e && !atoi(e)); }
+    if (on < 0) { const char *e = getenv("DM_VK_FP16"); on = e ? atoi(e) : 1; if (on < 0) on = 0; }
     if (on_cs < 0) { const char *e = getenv("DM_VK_FP16_CS"); on_cs = !(e && !atoi(e)); }
     uint32_t nw = *nw_io;
     if ((is_cs ? !on_cs : !on) || !w || nw < 20 || w[0] != 0x07230203u) return w;
     uint32_t bound = w[3];
     if (!bound || bound > (1u << 20)) return w;
-    uint32_t fn = 0, insert_pos = 0, glsl_ext = 0, f32_ty = 0;
+    uint32_t fn = 0, insert_pos = 0, glsl_ext = 0, f32_ty = 0, out_mask = 0;
     uint8_t *tag = calloc(bound, 1);
     uint8_t *ptr_sc = calloc(bound, 1);
+    uint8_t *out_loc = calloc(bound, 1);
     uint32_t *ptr_root = calloc(bound, sizeof(uint32_t));
-    if (!tag || !ptr_sc || !ptr_root) { free(tag); free(ptr_sc); free(ptr_root); return w; }
+    if (!tag || !ptr_sc || !out_loc || !ptr_root) { free(tag); free(ptr_sc); free(out_loc); free(ptr_root); return w; }
     // tag bits: 1=f32/f32vec type, 2=already RelaxedPrecision, 4=forward taint, 8=backward taint, 16=candidate
     for (uint32_t i = 5; i < nw;) {
         uint32_t n = w[i] >> 16, op = w[i] & 0xffff;
-        if (!n || i + n > nw) { free(tag); free(ptr_sc); free(ptr_root); return w; }
+        if (!n || i + n > nw) { free(tag); free(ptr_sc); free(out_loc); free(ptr_root); return w; }
         if (!insert_pos && ((op >= 19 && op <= 51) || op == 59 || op == 54)) insert_pos = i;
         if (op == 54) { fn = i; break; }
         if (op == 11 && n >= 5 && !memcmp(&w[i + 2], "GLSL.std.450", 12)) glsl_ext = w[i + 1];
@@ -555,15 +556,18 @@ static uint32_t *spv_fp16_relax_ex(uint32_t *w, uint32_t *nw_io, int is_cs) {
             uint32_t sc = w[i + 3], vid = w[i + 2];
             ptr_sc[vid] = (uint8_t)(sc < 254u ? sc + 1u : 255u);
             ptr_root[vid] = vid;
+            if (sc == 3u && out_loc[vid]) out_mask |= 1u << (out_loc[vid] - 1u);
         } else if (op == 71 && n >= 3 && w[i + 1] < bound) {
             if (w[i + 2] == 0) tag[w[i + 1]] |= 2;
+            else if (w[i + 2] == 30 && n >= 4 && w[i + 3] < 8u) out_loc[w[i + 1]] = (uint8_t)(w[i + 3] + 1u);
             else if (w[i + 2] == 11 && n >= 4 &&
                      (w[i + 3] == 15 || (is_cs && (w[i + 3] == 26 || w[i + 3] == 27 || w[i + 3] == 28 || w[i + 3] == 29 || w[i + 3] == 41 || w[i + 3] == 4420))))
                 tag[w[i + 1]] |= 4;   // BuiltIn FragCoord / compute invocation IDs
         }
         i += n;
     }
-    if (!fn || !insert_pos || !f32_ty) { free(tag); free(ptr_sc); free(ptr_root); return w; }
+    free(out_loc);
+    if (!fn || !insert_pos || !f32_ty || (!is_cs && on == 2 && __builtin_popcount(out_mask) < 3)) { free(tag); free(ptr_sc); free(ptr_root); return w; }
     uint32_t *ioff = malloc((size_t)(nw - fn) * sizeof(uint32_t));
     uint8_t *fetch_multi = calloc(bound, 1);
     if (!ioff || !fetch_multi) { free(ioff); free(fetch_multi); free(tag); free(ptr_sc); free(ptr_root); return w; }

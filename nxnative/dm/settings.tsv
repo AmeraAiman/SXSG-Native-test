@@ -267,7 +267,7 @@ DM_VK_FAST_CLEAR	bool	0	profile	start	gfx_vk_exec.c	use direct vkCmdClearColorIm
 DM_VK_FAST_LOAD	bool	1	profile	live	gfx_vk_exec.c	upgrade colour attachment LOAD_OP_LOAD to DONT_CARE when first draw is an opaque full-screen triangle covering the pass
 DM_VK_FDZ	bool	1	profile	live	gfx_vk_exec.c	no fragment-depth variants: draws that test a depth buffer a fragment shader wrote through `gl_FragDepth` (in the last two presents) normally get a variant of their fragment shader that writes `gl_FragDepth = gl_FragCoord.z`, the same depth tested after the shader, out of Adreno's early culling, whi
 DM_VK_FLIPY	bool		debug	live	gfx_vk_exec.c	the old clip-space y convention (pictures flip)
-DM_VK_FP16	bool	1	profile	start	gfx_vk_shader.c	decorate safe fragment ALU instructions with RelaxedPrecision (FP16) on mobile GPUs (0 = full FP32)
+DM_VK_FP16	int	1	profile	start	gfx_vk_shader.c	decorate safe fragment ALU instructions with RelaxedPrecision (FP16) on mobile GPUs (0 = full FP32, 1 = all fragment shaders, 2 = G-buffer MRT >=3 outputs only)
 DM_VK_FP16_CS	bool	1	profile	start	gfx_vk_shader.c	decorate safe ALU instructions in image-writing compute shaders with RelaxedPrecision (FP16) (0 = full FP32)
 DM_VK_FRONT	int		debug	start	gfx_vk_exec.c	2`
 DM_VK_FSR_EASU	str	auto	profile	start	gfx_vk_present.c	"auto" (default), 1 (always 12-tap EASU+RCAS), or 0 (fast 5-tap bilinear+RCAS on present)

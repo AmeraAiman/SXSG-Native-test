@@ -2201,7 +2201,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         setenv("DM_PIN_REPLAY", "perf", 0);
         setenv("DM_PIN_GUEST", "perf", 0);
         setenv("DM_NVN_ASYNC", "1", 0);
-        setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);
+        setenv("DM_VK_FP16", "2", 0);
         setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);
         setenv("DM_SXS_FAST_SSSS", "1", 0);
         setenv("DM_SXS_FAST_AO", "1", 0);

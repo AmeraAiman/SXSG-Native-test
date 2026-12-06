@@ -579,7 +579,7 @@ class TestOpt28SxsgDefaults(unittest.TestCase):
         self.assertIn('setenv("DM_VK_SETSPLIT", "1", 0);', src)
         self.assertIn('setenv("DM_VK_CB_DRAWS", "0", 0);', src)
         self.assertIn('setenv("DM_GPU_TURBO", "off", 0);', src)
-        self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', src)
+        self.assertIn('setenv("DM_VK_FP16", "2", 0);', src)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_VK_PQ_MAX", "2", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', src)
@@ -1010,7 +1010,7 @@ int main(void) {
         loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
         desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
 
-        self.assertIn('PCACHE_ABI=11', pcache_src)
+        self.assertIn('PCACHE_ABI=12', pcache_src)
         self.assertIn('void dm_perf_guest_thread(void)', perf_src)
         self.assertIn('dm_perf_guest_thread()', hle_src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', front_src)
@@ -2296,16 +2296,16 @@ class TestOpt50AudioHighLightsThermal(unittest.TestCase):
         for fn in ('static void *event_notify(', 'static void *null_sink('):
             self.assertNotIn('dm_perf_guest_thread', ha_src[ha_src.index(fn):ha_src.index(fn) + 400])
 
-        # 2. High preset object lights: static SSBO (DM_VK_DYN_SSBO=0), !im->novl guard, DM_VK_FP16=1, cool GPU defaults, PCACHE_ABI=11 preserved
+        # 2. High preset object lights: static SSBO (DM_VK_DYN_SSBO=0), !im->novl guard, DM_VK_FP16=2, cool GPU defaults, PCACHE_ABI=12 preserved
         self.assertIn('dyn_sb_on = (e && atoi(e) != 0);', shader_src)
         self.assertIn('DM_VK_DYN_SSBO\tbool\t0\t', tsv_src)
         self.assertIn('&& !im->novl &&', desc_src)
         sxsg_block = csrc.between(front_src, 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)', 'g_program_index =')
-        self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', sxsg_block)
+        self.assertIn('setenv("DM_VK_FP16", "2", 0);', sxsg_block)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', sxsg_block)
         self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', sxsg_block)
         self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', sxsg_block)
-        self.assertIn('PCACHE_ABI=11', pc_src)
+        self.assertIn('PCACHE_ABI=12', pc_src)
         self.assertIn('g_soc_c >= 76', perf_src)
         self.assertIn('g_bat_c >= 40', perf_src)
 
@@ -2418,11 +2418,11 @@ class TestOpt53ReleaseArkSwitchThermal(unittest.TestCase):
         # 1. ARK cannon fix + High object lights preserved + PCACHE_ABI=11 preserved
         sxsg_block = csrc.between(front_src, 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)', 'g_program_index =')
         self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', sxsg_block)
-        self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', sxsg_block)
+        self.assertIn('setenv("DM_VK_FP16", "2", 0);', sxsg_block)
         self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', sxsg_block)
         self.assertIn('else if (op == 83) { *lo = 3u; *hi = n >= 4u ? 4u : 3u; }', csrc.between(shader_src, 'static void spv_fp16_op_range(', 'static uint32_t *spv_fp16_relax_ex('))
         self.assertIn('for (int iter = 0; iter < 16; iter++)', csrc.between(shader_src, 'static uint32_t *spv_fp16_relax_ex(', 'static uint32_t *spv_fp16_relax('))
-        self.assertIn('PCACHE_ABI=11', pc_src)
+        self.assertIn('PCACHE_ABI=12', pc_src)
 
         # 2. Sonic <-> Shadow program switch: Activity transition + launch parameter forwarding
         self.assertIn('public boolean openCompanionProgram(final int index, final byte[] launchParam, final int prevIndex)', java_src)
@@ -2534,9 +2534,9 @@ int main(void) {{
         oe_src = (ROOT / 'nxnative/dm/host/hle_oe.c').read_text(encoding='utf-8')
         acc_src = (ROOT / 'nxnative/dm/host/hle_account.c').read_text(encoding='utf-8')
 
-        # 1. Flagship ARK fix (FP16 off, SSSS fast on, diagnostics no forced DM_VK_PASS_TIMES)
+        # 1. Flagship ARK fix (FP16 MRT-only, SSSS fast on, diagnostics no forced DM_VK_PASS_TIMES)
         sxsg_block = csrc.between(front_src, 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)', 'g_program_index =')
-        self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', sxsg_block)
+        self.assertIn('setenv("DM_VK_FP16", "2", 0);', sxsg_block)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', sxsg_block)
         self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', sxsg_block)
         diag_fn = csrc.between(front_src, 'static void graphics_diagnostics_start(', 'static const int TARGET_FPS[]')
@@ -2594,6 +2594,137 @@ int main(void) {{
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             res = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_opt55_mrt_fp16_lights_and_fp32_bloom_ark(self):
+        import ctypes, os, struct, sys
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        pc_src = (ROOT / 'nxnative/dm/android/gfx_vk_pipeline_cache.inc').read_text(encoding='utf-8')
+        shader_src = (ROOT / 'nxnative/dm/android/gfx_vk_shader.c').read_text(encoding='utf-8')
+        tsv_src = (ROOT / 'nxnative/dm/settings.tsv').read_text(encoding='utf-8')
+
+        sxsg_block = csrc.between(front_src, 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)', 'g_program_index =')
+        self.assertIn('setenv("DM_VK_FP16", "2", 0);', sxsg_block)
+        self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', sxsg_block)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', sxsg_block)
+        self.assertIn('PCACHE_ABI=12', pc_src)
+        self.assertIn('DM_VK_FP16\tint\t1\t', tsv_src)
+
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        fp16_src = csrc.between(shader_src, 'static int spv_fp16_safe_glsl(', 'static vkshader_t *vk_shader_q(')
+        harness = f'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+{fp16_src}
+uint32_t *test_relax(const uint32_t *in_w, uint32_t in_nw, uint32_t *out_nw) {{
+    uint32_t *w = malloc((size_t)in_nw * 4u);
+    memcpy(w, in_w, (size_t)in_nw * 4u);
+    uint32_t nw = in_nw;
+    w = spv_fp16_relax(w, &nw);
+    *out_nw = nw;
+    return w;
+}}
+static uint32_t *make_frag_spv(int n_out, uint32_t *out_nw) {{
+    static uint32_t buf[256];
+    uint32_t *p = buf;
+    *p++ = 0x07230203u; *p++ = 0x00010000u; *p++ = 0u; *p++ = 64u; *p++ = 0u;
+    *p++ = (2u << 16) | 17u; *p++ = 1u;
+    *p++ = (3u << 16) | 14u; *p++ = 0u; *p++ = 1u;
+    *p++ = (4u << 16) | 15u; *p++ = 4u; *p++ = 1u; *p++ = 0x6e69616du;
+    *p++ = (3u << 16) | 16u; *p++ = 1u; *p++ = 7u;
+    for (int i = 0; i < n_out; i++) {{
+        *p++ = (4u << 16) | 71u; *p++ = (uint32_t)(30 + i); *p++ = 30u; *p++ = (uint32_t)i;
+    }}
+    *p++ = (2u << 16) | 19u; *p++ = 2u;
+    *p++ = (3u << 16) | 22u; *p++ = 3u; *p++ = 32u;
+    *p++ = (4u << 16) | 32u; *p++ = 4u; *p++ = 3u; *p++ = 3u;
+    *p++ = (4u << 16) | 43u; *p++ = 3u; *p++ = 5u; *p++ = 0x40000000u;
+    *p++ = (4u << 16) | 43u; *p++ = 3u; *p++ = 6u; *p++ = 0x40400000u;
+    for (int i = 0; i < n_out; i++) {{
+        *p++ = (4u << 16) | 59u; *p++ = 4u; *p++ = (uint32_t)(30 + i); *p++ = 3u;
+    }}
+    *p++ = (5u << 16) | 54u; *p++ = 2u; *p++ = 1u; *p++ = 0u; *p++ = 3u;
+    *p++ = (2u << 16) | 248u; *p++ = 10u;
+    *p++ = (5u << 16) | 129u; *p++ = 3u; *p++ = 11u; *p++ = 5u; *p++ = 6u;
+    *p++ = (3u << 16) | 62u; *p++ = 30u; *p++ = 11u;
+    *p++ = (1u << 16) | 253u;
+    *p++ = (1u << 16) | 56u;
+    *out_nw = (uint32_t)(p - buf);
+    return buf;
+}}
+int main(void) {{
+    setenv("DM_VK_FP16", "2", 1);
+    uint32_t nw1 = 0, *w1_src = make_frag_spv(1, &nw1);
+    uint32_t out_nw1 = 0, *w1 = test_relax(w1_src, nw1, &out_nw1);
+    assert(out_nw1 == nw1);
+    free(w1);
+
+    uint32_t nw3 = 0, *w3_src = make_frag_spv(3, &nw3);
+    uint32_t out_nw3 = 0, *w3 = test_relax(w3_src, nw3, &out_nw3);
+    assert(out_nw3 == nw3 + 3u);
+    free(w3);
+    return 0;
+}}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt55_') as tmp:
+            c = Path(tmp) / 'opt55.c'
+            exe = Path(tmp) / 'opt55'
+            so = Path(tmp) / 'opt55.so'
+            c.write_text(harness, encoding='utf-8')
+            res = subprocess.run([cc, '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            dmsv = ROOT / '.work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv'
+            if dmsv.is_file():
+                res = subprocess.run([cc, '-std=gnu11', '-O2', '-shared', '-fPIC', str(c), '-o', str(so)], capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                probe = '''
+import ctypes, os, struct, sys
+os.environ['DM_VK_FP16'] = '2'
+libz = ctypes.CDLL('libzstd.so')
+libz.ZSTD_decompress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
+libz.ZSTD_decompress.restype = ctypes.c_size_t
+lib = ctypes.CDLL(sys.argv[1])
+lib.test_relax.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+lib.test_relax.restype = ctypes.c_void_p
+data = open(sys.argv[2], 'rb').read()
+_, _, n = struct.unpack_from('<4sII', data, 0)
+targets = {
+    0x7aed011bf66dfaf1: 'relax', # RingFalloff_ddpn.ps (6-RT G-buffer)
+    0x405961f1f2f0a533: 'keep',  # Bloom downsample (1-RT HDR)
+    0x456397e3155ae10d: 'keep',  # Bloom upsample (1-RT HDR)
+    0xb97fa078c631993e: 'keep',  # Bloom prefilter (1-RT HDR)
+    0xbe2ca7d493e84340: 'keep',  # Tonemap/Combine (1-RT HDR)
+    0xe5f8c2669df549f5: 'keep',  # 1-RT forward HDR
+}
+seen = {}
+for i in range(n):
+    key, stage, spv_off, spv_len, _, _, spv_size = struct.unpack_from('<QIIIIII', data, 12 + i * 32)
+    if key not in targets or stage != 1:
+        continue
+    buf = ctypes.create_string_buffer(spv_size)
+    rc = libz.ZSTD_decompress(buf, spv_size, data[spv_off:spv_off + spv_len], spv_len)
+    in_nw = rc // 4
+    out_nw = ctypes.c_uint32(0)
+    ptr = lib.test_relax(buf, in_nw, ctypes.byref(out_nw))
+    assert ptr
+    seen[key] = (in_nw, out_nw.value)
+assert set(seen) == set(targets), f'missing {set(targets) - set(seen)}'
+for k, mode in targets.items():
+    in_nw, out_nw = seen[k]
+    if mode == 'relax':
+        assert out_nw > in_nw, f'{k:#x}: expected RelaxedPrecision additions, got {in_nw} -> {out_nw}'
+    else:
+        assert out_nw == in_nw, f'{k:#x}: expected untouched FP32, got {in_nw} -> {out_nw}'
+'''
+                env = dict(os.environ, DM_VK_FP16='2')
+                res = subprocess.run([sys.executable, '-c', probe, str(so), str(dmsv)], env=env, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
 
 if __name__ == '__main__':
