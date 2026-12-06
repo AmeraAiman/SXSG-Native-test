@@ -1141,7 +1141,7 @@ static int present_is_warm(void) {
     last_ns = now;
     int soc = -1000, bat = -1000, st = dm_android_thermal_status ? dm_android_thermal_status() : -1;
     if (dm_android_temps) dm_android_temps(&soc, &bat);
-    cached = (soc > -100 && soc >= 68) || (bat > -100 && bat >= 38) || st >= 2;
+    cached = (soc > -100 && soc >= 60) || (bat > -100 && bat >= 36) || st >= 2;
     return cached;
 }
 static void present_window(vkimg_t *im, const int crop[4], double period, uint64_t ticket) {   // period: the game's frame period (s); < 0 for a redraw (ticket 0)
@@ -1227,7 +1227,7 @@ static void present_window(vkimg_t *im, const int crop[4], double period, uint64
                                         borders ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, {.color = {{0, 0, 0, 1}}}};
         VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, out_ext}, 1, 0, 1, &ca, NULL, NULL};
         float sharp = cas_sharp();
-        int fsr_idx = sharp <= 0.0f ? 0 : (!present_is_warm() && cas_want_easu(cw, ch, dw, dh)) ? 2 : 1;
+        int fsr_idx = sharp <= 0.0f ? 0 : (sharp >= 0.65f && !present_is_warm() && cas_want_easu(cw, ch, dw, dh)) ? 2 : 1;
         float fsr_mode = (float)fsr_idx;
         float rot_flag = direct_rot ? (g_pre == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR ? 1.0f : -1.0f) : 0.0f;
         if (V.has_dynrender) {

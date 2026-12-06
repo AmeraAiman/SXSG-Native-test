@@ -394,16 +394,25 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
         int64_t est_w = est_cpu > gpu_w ? est_cpu : gpu_w;
         if (est_w < target * 82 / 100) est_w = target * 82 / 100;
         if (rep_w > est_w) rep_w = est_w;
+    } else if (!sonic && target > 0 && g_frame_replay > 0 && g_frame_replay < target * 60 / 100 && gpu_w <= target * 95 / 100 && w <= target * 105 / 100 && shown_late() <= 1) {
+        // High-preset 60 FPS Shadow frames still carry SleepThread idle time in cpu_w; trim CPU report to real work while preserving full gpu_w.
+        int64_t est_cpu = g_frame_replay * 2;
+        if (est_cpu < target * 75 / 100) est_cpu = target * 75 / 100;
+        if (est_cpu > target * 86 / 100) est_cpu = target * 86 / 100;
+        if (rep_cpu > est_cpu) rep_cpu = est_cpu;
+        int64_t est_w = est_cpu > gpu_w ? est_cpu : gpu_w;
+        if (est_w < target * 85 / 100) est_w = target * 85 / 100;
+        if (rep_w > est_w) rep_w = est_w;
     }
-    if (gpu_w > target * 80 / 100 && cpu_w < target * 70 / 100) {
-        // GPU-bound frame with fast CPU: cap reported CPU work so ADPF doesn't peg Prime cores unnecessarily.
+    if (gpu_w > target * 80 / 100 && (!sonic ? (g_frame_replay > 0 && g_frame_replay < target * 50 / 100) : (cpu_w < target * 70 / 100))) {
+        // GPU-bound frame with fast CPU: cap reported CPU work so ADPF doesn't peg CPU/L3/DDR voltage while waiting on GPU.
         int64_t ccap = target * 80 / 100;
         if (rep_cpu > ccap) rep_cpu = ccap;
-        if (rep_w > target) rep_w = target;
+        if (w <= target * 105 / 100 && rep_w > target) rep_w = target;
     }
     static int damp = -1;
     if (damp < 0) { const char *e = getenv("DM_ADPF_THERM_DAMP"); damp = !(e && !atoi(e)); }
-    int warm_soc = (g_soc_c > -100 && g_soc_c >= 76) || (g_bat_c > -100 && g_bat_c >= 40) || g_therm_status >= 2;
+    int warm_soc = (g_soc_c > -100 && g_soc_c >= 72) || (g_bat_c > -100 && g_bat_c >= 39) || g_therm_status >= 2;
     int hot_soc = (g_soc_c > -100 && g_soc_c >= 86) || (g_bat_c > -100 && g_bat_c >= 43) || g_therm_status >= 3;
     if (damp && target > 0) {
         if (hot_soc) {
@@ -434,7 +443,9 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     int idle_stall = g_frame_gpu < 1000000ll && cpu_w < target * 75 / 100;
     over = (!idle_stall && worst > thresh && w - pace < target * 250 / 100) ? over + 1 : 0;
     bool want_cpu = sonic ? (cpu_w > target * 75 / 100) : (g_frame_replay > target * 45 / 100 || (w - pace > target * 115 / 100 && gpu_w < target * 80 / 100));
-    bool want_gpu = g_frame_gpu > target * gpu_pct / 100;
+    bool want_gpu = sonic
+        ? (g_frame_gpu > target * gpu_pct / 100)
+        : (g_frame_gpu > target * 90 / 100 || (g_frame_gpu > target * gpu_pct / 100 && shown_late() >= 2));
     int hot_shadow = !sonic && ((g_soc_c > -100 && g_soc_c >= 74) || (g_bat_c > -100 && g_bat_c >= 39) || g_therm_status >= 2) && shown_late() < 4;
     if (H.increase && !hot_shadow && !(damp && hot_soc) && over >= need_over && now - last > cool_ns && g_therm_status < 3 && (want_cpu || want_gpu)) {
         last = now; int r = H.increase(g_hint, want_cpu, want_gpu, "frame over its period");

@@ -57,12 +57,6 @@ OSStatus AudioUnitInitialize(AudioUnit u) { return u->have_fmt && u->cb.inputPro
 
 enum { HOLD_MAX_S = 60 };   // a stop longer than this (the app in the background) ends the stream: the next start opens a new one
 static aaudio_data_callback_result_t on_data(AAudioStream *st, void *ud, void *audio, int32_t frames) {
-    static __thread int pinned;
-    if (!pinned) {
-        pinned = 1;
-        extern __attribute__((weak)) void dm_perf_guest_thread(void);
-        if (dm_perf_guest_thread) dm_perf_guest_thread();
-    }
     AudioUnit u = ud;
     atomic_fetch_add(&u->in_cb, 1);
     if (atomic_load(&u->held)) {   // stopped: silence, and the host's output (which it may have freed) is not touched

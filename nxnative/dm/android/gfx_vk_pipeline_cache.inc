@@ -9,7 +9,7 @@
 #include <sys/resource.h>
 #include <time.h>
 
-enum { PCACHE_ABI=9, PCACHE_MAX_BYTES=256<<20 };
+enum { PCACHE_ABI=10, PCACHE_MAX_BYTES=256<<20 };
 typedef struct {
     char magic[8];
     uint32_t schema,abi,vendor,device,driver,api;

@@ -574,7 +574,7 @@ int main(void) {
 class TestOpt28SxsgDefaults(unittest.TestCase):
     def test_front_android_sxsg_defaults(self):
         src = FRONT_SRC.read_text(encoding='utf-8')
-        self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
+        self.assertNotIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
         self.assertIn('setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);', src)
         self.assertIn('setenv("DM_VK_SETSPLIT", "1", 0);', src)
         self.assertIn('setenv("DM_VK_CB_DRAWS", "0", 0);', src)
@@ -582,7 +582,7 @@ class TestOpt28SxsgDefaults(unittest.TestCase):
         self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_VK_PQ_MAX", "2", 0);', src)
-        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', src)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_YIELD_BACKOFF", "250:300", 0);', src)
         self.assertIn('setenv("DM_SPIN_POLL", "300", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_AO", "1", 0);', src)
@@ -1010,7 +1010,7 @@ int main(void) {
         loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
         desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
 
-        self.assertIn('PCACHE_ABI=9', pcache_src)
+        self.assertIn('PCACHE_ABI=10', pcache_src)
         self.assertIn('void dm_perf_guest_thread(void)', perf_src)
         self.assertIn('dm_perf_guest_thread()', hle_src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', front_src)
@@ -2060,21 +2060,22 @@ class TestOpt48DeepThermalAudit(unittest.TestCase):
         self.assertIn('if (target_hz <= 0) target_hz = 60;', front_src)
         self.assertIn('front_call_game_activity_fps(act, (float)(atomic_load(&g_want_display_hz) > 65 ? 120 : 60));', front_src)
 
-        # SXSG AAudio power-efficient defaults + callback thread pinning
-        self.assertIn('setenv("DM_AAUDIO_LOW_LATENCY", "0", 0);', front_src)
-        self.assertIn('setenv("DM_AAUDIO_CALLBACK_MS", "10", 0);', front_src)
+        # SXSG keeps stock low-latency 5 ms AAudio defaults; env switches remain opt-in and callback thread stays untouched RT
+        self.assertNotIn('setenv("DM_AAUDIO_LOW_LATENCY", "0", 0);', front_src)
+        self.assertNotIn('setenv("DM_AAUDIO_CALLBACK_MS", "10", 0);', front_src)
         self.assertIn('AAUDIO_PERFORMANCE_MODE_NONE', aa_src)
         self.assertIn('DM_AAUDIO_CALLBACK_MS', aa_src)
         on_data = csrc.between(aa_src, 'static aaudio_data_callback_result_t on_data(', 'static void on_error(')
-        self.assertIn('dm_perf_guest_thread()', on_data)
+        self.assertNotIn('dm_perf_guest_thread()', on_data)
 
-        # Off-Prime pinning on input, audio, haptics, vsync, and pipeline cache save threads
+        # Off-Prime pinning on input, haptics, vsync, au_watchdog, and pipeline cache save threads (RT audio threads left stock)
         self.assertIn('"input"', csrc.between(front_src, 'static void *input_thread(', 'static void on_queue_created('))
         self.assertIn('dm_perf_guest_thread()', csrc.between(front_src, 'static void *input_thread(', 'static void on_queue_created('))
         self.assertIn('dm_perf_guest_thread()', csrc.between(hap_src, 'static void *haptics_thread(', 'void dm_haptics_android_start('))
         self.assertIn('dm_perf_guest_thread()', csrc.between(sdk_src, 'static void *vsync_thread(', '// Image memory needed'))
-        for fn in ('static void *event_notify(', 'static void *null_sink(', 'static void *au_watchdog('):
-            self.assertIn('dm_perf_guest_thread()', ha_src[ha_src.index(fn):ha_src.index(fn) + 400])
+        for fn in ('static void *event_notify(', 'static void *null_sink('):
+            self.assertNotIn('dm_perf_guest_thread()', ha_src[ha_src.index(fn):ha_src.index(fn) + 400])
+        self.assertIn('dm_perf_guest_thread()', ha_src[ha_src.index('static void *au_watchdog('):ha_src.index('static void *au_watchdog(') + 400])
         self.assertIn('dm_perf_guest_thread()', csrc.between(pc_src, 'static void *pcache_save_main(', 'static void pcache_burst('))
         self.assertIn('dm_perf_guest_thread()', csrc.between(pres_src, 'static void *pcache_timer_save(', 'void dm_perf_frame('))
 
@@ -2087,10 +2088,10 @@ class TestOpt48DeepThermalAudit(unittest.TestCase):
         comp_fn = csrc.between(core_src, 'static void *completion_main(', 'static void completion_start(')
         self.assertEqual(comp_fn.count('vkGetQueryPoolResults(V.dev, g_tsq,'), 1)
 
-        # Hardware blit bypass when unrotated + no overlay + FSR off, and 68/38 warm EASU stepdown
+        # Hardware blit bypass when unrotated + no overlay + FSR off, and 60/36 warm EASU stepdown
         self.assertIn('if (use_cas && !turned && !want_ov && cas_sharp() <= 0.0f) use_cas = 0;', pres_src)
-        self.assertIn('soc >= 68', csrc.between(pres_src, 'static int present_is_warm(', 'static void present_window('))
-        self.assertIn('bat >= 38', csrc.between(pres_src, 'static int present_is_warm(', 'static void present_window('))
+        self.assertIn('soc >= 60', csrc.between(pres_src, 'static int present_is_warm(', 'static void present_window('))
+        self.assertIn('bat >= 36', csrc.between(pres_src, 'static int present_is_warm(', 'static void present_window('))
 
 
 class TestOpt49ThermalAudit(unittest.TestCase):
@@ -2270,6 +2271,117 @@ int main(void) {
             exe = Path(tmp) / 'opt49'
             c.write_text(harness, encoding='utf-8')
             res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-pthread', str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
+class TestOpt50AudioHighLightsThermal(unittest.TestCase):
+    def test_opt50_audio_high_glow_and_high_adpf_thermal(self):
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        aa_src = (ROOT / 'nxnative/dm/android/compat/audiotoolbox_aaudio.c').read_text(encoding='utf-8')
+        ha_src = (ROOT / 'nxnative/dm/host/hle_audio.c').read_text(encoding='utf-8')
+        pc_src = (ROOT / 'nxnative/dm/android/gfx_vk_pipeline_cache.inc').read_text(encoding='utf-8')
+        pres_src = (ROOT / 'nxnative/dm/android/gfx_vk_present.c').read_text(encoding='utf-8')
+        perf_src = PERF_SRC.read_text(encoding='utf-8')
+
+        # 1. Audio restored to low-latency 5 ms callbacks & untouched RT threads
+        self.assertNotIn('DM_AAUDIO_LOW_LATENCY', front_src)
+        self.assertNotIn('DM_AAUDIO_CALLBACK_MS', front_src)
+        self.assertNotIn('dm_perf_guest_thread', csrc.between(aa_src, 'static aaudio_data_callback_result_t on_data(', 'static void on_error('))
+        for fn in ('static void *event_notify(', 'static void *null_sink('):
+            self.assertNotIn('dm_perf_guest_thread', ha_src[ha_src.index(fn):ha_src.index(fn) + 400])
+
+        # 2. High preset object lights: Adreno LRZ touch restored & flagship SSSS kept stock, PCACHE_ABI=10
+        self.assertNotIn('DM_VK_LRZ_TOUCH', csrc.between(front_src, 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)', 'g_program_index ='))
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', front_src)
+        self.assertIn('PCACHE_ABI=10', pc_src)
+
+        # 3. High present thermal: EASU requires sharp >= 0.65f and < 60C / 36C
+        self.assertIn('sharp >= 0.65f && !present_is_warm()', pres_src)
+        self.assertIn('soc >= 60', csrc.between(pres_src, 'static int present_is_warm(', 'static void present_window('))
+        self.assertIn('bat >= 36', csrc.between(pres_src, 'static int present_is_warm(', 'static void present_window('))
+
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        policy = csrc.between(perf_src, 'static const int64_t STEPS[]', '// The frame\'s replay')
+        hint_fn = csrc.between(perf_src, 'static void hint_report(', '// The frames\' time on screen')
+        harness = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#define DM_GAME_PROGRAM_ID 0x01005EA01C0FC000ull
+#define LOG(...) do { if (0) printf(__VA_ARGS__); } while (0)
+typedef struct APerformanceHintSession APerformanceHintSession;
+typedef struct AWorkDuration { int64_t s, tot, cpu, gpu; } AWorkDuration;
+static struct {
+    int (*report)(APerformanceHintSession *, int64_t);
+    int (*report2)(APerformanceHintSession *, AWorkDuration *);
+    void (*wd_start)(AWorkDuration *, int64_t), (*wd_total)(AWorkDuration *, int64_t);
+    void (*wd_cpu)(AWorkDuration *, int64_t), (*wd_gpu)(AWorkDuration *, int64_t);
+    int (*increase)(APerformanceHintSession *, bool, bool, const char *);
+} H;
+static APerformanceHintSession *g_hint = (APerformanceHintSession *)1;
+static AWorkDuration g_wd_obj, *g_wd = &g_wd_obj;
+static int64_t g_hint_target = 16666667ll, g_frame_gpu = 0, g_frame_replay = 0, g_gpu_mean = 0, g_temp_ts = 10000000000ll;
+static uint64_t g_game_period = 16666667ull;
+static int g_soc_c = 55, g_bat_c = 34, g_therm_status = 0, mock_late = 0, inc_calls = 0;
+static bool inc_cpu = false, inc_gpu = false;
+static int64_t mock_now = 10000000000ll, last_rep = 0, last_cpu = 0, last_gpu = 0;
+static void dm_android_temps(int *soc, int *bat) { *soc = g_soc_c; *bat = g_bat_c; }
+static int dm_android_thermal_status(void) { return g_therm_status; }
+static int dm_program_index(void) { return 0; }
+static int shown_late(void) { return mock_late; }
+static void wd_start(AWorkDuration *d, int64_t v) { d->s = v; }
+static void wd_total(AWorkDuration *d, int64_t v) { d->tot = v; }
+static void wd_cpu(AWorkDuration *d, int64_t v) { d->cpu = v; }
+static void wd_gpu(AWorkDuration *d, int64_t v) { d->gpu = v; }
+static int mock_rep(APerformanceHintSession *s, int64_t v) { (void)s; last_rep = v; return 0; }
+static int mock_rep2(APerformanceHintSession *s, AWorkDuration *d) { (void)s; last_rep = d->tot; last_cpu = d->cpu; last_gpu = d->gpu; return 0; }
+static int mock_inc(APerformanceHintSession *s, bool c, bool g, const char *r) { (void)s; (void)r; inc_calls++; inc_cpu = c; inc_gpu = g; return 0; }
+''' + csrc.PACING_INCLUDE + policy + '\n' + hint_fn + r'''
+int main(void) {
+    (void)g_hint_target; (void)g_gpu_mean; (void)work_p95;
+    unsetenv("DM_FPS_PIN"); unsetenv("DM_THERMAL_PACE");
+    setenv("DM_ADAPTIVE_FPS", "0", 1);
+    game_mode_sync();
+    H.report = mock_rep; H.report2 = mock_rep2; H.wd_start = wd_start; H.wd_total = wd_total;
+    H.wd_cpu = wd_cpu; H.wd_gpu = wd_gpu; H.increase = mock_inc;
+    int64_t p60 = 16666667ll;
+
+    // 1. On-time High Shadow frame: replay 6.5 ms (39%), GPU 13.5 ms (81%), w 16.6 ms, late 0
+    //    -> rep_cpu trimmed to <= 80% (cap at 80% on GPU-bound frame, not 99%), full gpu preserved, NO false GPU turbo spike!
+    g_soc_c = 55; g_bat_c = 34; g_therm_status = 0; mock_late = 0;
+    g_frame_replay = 6500000ll; g_frame_gpu = 13500000ll;
+    hint_report(16600000ll, 100000ll, 0, mock_now, p60);
+    assert(last_cpu == p60 * 78 / 100 && last_gpu == 13500000ll);
+    for (int i = 0; i < 6; i++) {
+        mock_now += 2000000000ll;
+        hint_report(17600000ll, 100000ll, 0, mock_now, p60);
+    }
+    assert(inc_calls == 0);
+
+    // 2. GPU-heavy High frame with late frames (GPU 14.0 ms > 70% + shown_late=3): DOES trigger H.increase(want_gpu=true).
+    mock_late = 3;
+    g_frame_replay = 6500000ll; g_frame_gpu = 14000000ll;
+    for (int i = 0; i < 5; i++) {
+        mock_now += 2000000000ll;
+        hint_report(18500000ll, 100000ll, 0, mock_now, p60);
+    }
+    assert(inc_calls >= 1 && inc_gpu == true);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt50_') as tmp:
+            c = Path(tmp) / 'opt50.c'
+            exe = Path(tmp) / 'opt50'
+            c.write_text(harness, encoding='utf-8')
+            csrc.pacing_files(tmp)
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I' + tmp, str(c), '-o', str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             res = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
