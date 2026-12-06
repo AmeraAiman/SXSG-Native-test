@@ -187,7 +187,7 @@ static void hint_threads_scan(int32_t self) {
         int sonic = dm_program_index() == 1;
         long hz = sysconf(_SC_CLK_TCK); double need = (sonic ? 0.08 : 0.15) * secs * (double)(hz > 0 ? hz : 100);
         static int damp = -1; if (damp < 0) { const char *e = getenv("DM_ADPF_THERM_DAMP"); damp = !(e && !atoi(e)); }
-        int warm_shadow = damp && !sonic && ((g_soc_c > -100 && g_soc_c >= 76) || (g_bat_c > -100 && g_bat_c >= 39) || g_therm_status >= 2);
+        int warm_shadow = damp && !sonic && ((g_soc_c > -100 && g_soc_c >= 68) || (g_bat_c > -100 && g_bat_c >= 38) || g_therm_status >= 2);
         int hot_soc = damp && ((g_soc_c > -100 && g_soc_c >= 86) || (g_bat_c > -100 && g_bat_c >= 43) || g_therm_status >= 3);
         int max_extra = hot_soc ? (sonic ? 3 : 1) : (warm_shadow ? 1 : (sonic ? 7 : 3));
         for (int k = 0; k < max_extra; k++) {   // Sonic uses 15 worker threads (up to all 8 ADPF slots); Shadow uses 4
@@ -360,9 +360,9 @@ static int fps_pin(void) { return g_fps_pin; }   // the presenting thread refres
 // The frame's replay and GPU time (gfx_vk_present.c, before dm_perf_frame): the rate is judged on the largest of them and the presenting thread's work. With the
 // replay on a thread of its own (DM_NVN_ASYNC) Xenoblade Chronicles 3's presenting thread worked ~8 ms a frame, the rate stepped up to 40 fps for frames
 // of ~24 ms GPU time, and the display's switch to 120 Hz and the missed frames made 80-550 ms frames
-static int64_t g_frame_cost, g_frame_gpu;
+static int64_t g_frame_cost, g_frame_gpu, g_frame_replay;
 static int64_t g_gpu_mean;   // (also above, for turbo_auto; tests/test_perf_adaptive.py compiles only this part)
-void dm_perf_frame_cost(int64_t replay_ns, int64_t gpu_ns) { g_frame_cost = replay_ns > gpu_ns ? replay_ns : gpu_ns; g_frame_gpu = gpu_ns;
+void dm_perf_frame_cost(int64_t replay_ns, int64_t gpu_ns) { g_frame_replay = replay_ns; g_frame_cost = replay_ns > gpu_ns ? replay_ns : gpu_ns; g_frame_gpu = gpu_ns;
     if (gpu_ns > 0) g_gpu_mean = g_gpu_mean ? g_gpu_mean + (gpu_ns - g_gpu_mean) / 16 : gpu_ns; }
 // The frame's work to the CPU hint: with the GPU's time where Android 15 takes it, and a load increase signalled (Android 16) when 3 frames in a row run over
 // the period, at most every 0.5 s: the clocks then follow the whole frame and not only its CPU half. (Super Mario Odyssey on the Red Magic Astra fell from 60
@@ -375,6 +375,15 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     int64_t cpu_w = w > pq ? w - pq : 0;
     int64_t gpu_w = g_frame_gpu > 0 ? g_frame_gpu : 0;
     int64_t rep_w = w, rep_cpu = cpu_w, rep_gpu = gpu_w;
+    if (!sonic && target > 0 && g_frame_replay > 0 && g_frame_replay < target * 40 / 100 && gpu_w < target * 85 / 100 && w <= target * 103 / 100) {
+        // Shadow's guest SleepThread pacing sits inside (t - g_prev_present - pq), inflating CPU ADPF work to ~16.6 ms at 60 FPS.
+        int64_t est_cpu = g_frame_replay * 2;
+        if (est_cpu < target * 35 / 100) est_cpu = target * 35 / 100;
+        if (rep_cpu > est_cpu) rep_cpu = est_cpu;
+        int64_t est_w = est_cpu > gpu_w ? est_cpu : gpu_w;
+        if (est_w < target * 60 / 100) est_w = target * 60 / 100;
+        if (rep_w > est_w) rep_w = est_w;
+    }
     if (gpu_w > target * 80 / 100 && cpu_w < target * 70 / 100) {
         // GPU-bound frame with fast CPU: cap reported CPU work so ADPF doesn't peg Prime cores unnecessarily.
         int64_t ccap = target * 80 / 100;
@@ -383,7 +392,7 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
     }
     static int damp = -1;
     if (damp < 0) { const char *e = getenv("DM_ADPF_THERM_DAMP"); damp = !(e && !atoi(e)); }
-    int warm_soc = (g_soc_c > -100 && g_soc_c >= 76) || (g_bat_c > -100 && g_bat_c >= 39) || g_therm_status >= 2;
+    int warm_soc = (g_soc_c > -100 && g_soc_c >= (!sonic ? 68 : 76)) || (g_bat_c > -100 && g_bat_c >= (!sonic ? 38 : 39)) || g_therm_status >= 2;
     int hot_soc = (g_soc_c > -100 && g_soc_c >= 86) || (g_bat_c > -100 && g_bat_c >= 43) || g_therm_status >= 3;
     if (damp && target > 0) {
         if (hot_soc) {

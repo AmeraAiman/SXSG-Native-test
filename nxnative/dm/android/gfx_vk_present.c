@@ -574,7 +574,7 @@ static void ov_menu_panel(const ov_canvas *cv, int st) {
     float p[4] = {0, 0, (float)cv->w, (float)cv->h}, r[4]; ov_menu_rowrect(p, 0, r);
     float rh = r[3], rw = r[2], gap = rh * 0.30f, sh = rh * 0.34f, sw = sh * 1.85f;
     int tab = ov_menu_state_tab(st), sel = (st >> 4 & 15) - 1, op = st >> 9 & 127;
-    int is = (int)fmaxf(1, roundf(rh * 0.62f / PF_CAP));
+    int is = (int)fmaxf(1, roundf(rh * 0.44f / PF_CAP));
     for (; is > 1; is--) {   // the widest row: its label, a gap and its control
         float need = 0;
         for (int i = 0; i < OVM_RESUME; i++) {
@@ -589,7 +589,7 @@ static void ov_menu_panel(const ov_canvas *cv, int st) {
         if (it < 0) continue;
         if (row == sel) cv_rrect(cv, r[0], r[1] + rh * 0.08f, r[0] + rw, r[1] + rh * 0.92f, rh * 0.14f, C_HI);
         if (it == OVM_TAB) {   // the tabs: a segmented bar, the open one filled
-            float th = rh * 0.78f, tw = rw / OVM_TABS;
+            float th = rh * 0.72f, tw = rw / OVM_TABS;
             cv_rrect(cv, r[0], cy - th / 2, r[0] + rw, cy + th / 2, th / 2, C_OFF);
             cv_rrect(cv, r[0] + tab * tw, cy - th / 2, r[0] + (tab + 1) * tw, cy + th / 2, th / 2, C_ACCENT);
             for (int k = 0; k < OVM_TABS; k++) cv_text(cv, r[0] + k * tw + (tw - cv_text_w(OVM_TAB_NAMES[k], is)) / 2, cy, OVM_TAB_NAMES[k], is, k == tab ? C_WHITE : C_DIM);
@@ -613,43 +613,43 @@ static void ov_menu_panel(const ov_canvas *cv, int st) {
         } else if (it == OVM_SCALE) {
             int sc = (st >> 20) & 3;
             const char *val = OVM_SCALES[sc];
-            float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.39f, bw, rh * 0.78f};
+            float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.36f, bw, rh * 0.72f};
             cv_button_s(cv, b, val, 0, 0, is);
         } else if (it == OVM_MODE) {
             int ri = (st >> OVM_RESOLUTION_SHIFT) & 7;
             if (ri > 5) ri = 0;
             const char *val = OVM_RESOLUTIONS[ri];
-            float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.39f, bw, rh * 0.78f};
+            float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.36f, bw, rh * 0.72f};
             cv_button_s(cv, b, val, 0, 0, is);
         } else if (it == OVM_DRIVER) {
             int drv = (st >> 22) & 1, allowed = (st >> 27) & 1;
             const char *val = drv && allowed ? OVM_DRIVERS[1] : allowed ? OVM_DRIVERS[0] : "System only";
-            float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.39f, bw, rh * 0.78f};
+            float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.36f, bw, rh * 0.72f};
             cv_button_s(cv, b, val, 0, 0, is);
         } else if (it == OVM_TARGET) {
             const char *value = OVM_TARGET_VALUES[ov_menu_state_fps(st)];
-            float bw = cv_text_w(value, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.39f, bw, rh * 0.78f};
+            float bw = cv_text_w(value, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.36f, bw, rh * 0.72f};
             cv_button_s(cv, b, value, 0, 0, is);
         } else if (it == OVM_SCHEME) {
             int cur = (st >> 26) & 3;
             if (cur > 2) cur = 0;
             const char *value = OVM_SCHEMES[cur];
-            float bw = cv_text_w(value, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.39f, bw, rh * 0.78f};
+            float bw = cv_text_w(value, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.36f, bw, rh * 0.72f};
             cv_button_s(cv, b, value, 0, 0, is);
         } else if (it == OVM_FSR) {
             int fm = (st >> OVM_FSR_SHIFT) & 3;
             if (fm > 2) fm = 0;
             const char *val = OVM_FSR_MODES[fm];
-            float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.39f, bw, rh * 0.78f};
+            float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.36f, bw, rh * 0.72f};
             cv_button_s(cv, b, val, 0, 0, is);
         } else if (it == OVM_QUALITY) {
             int q = (st >> OVM_QUALITY_SHIFT) & 3;
             if (q > 2) q = 2;
             const char *val = OVM_QUALITIES[q];
-            float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.39f, bw, rh * 0.78f};
+            float bw = cv_text_w(val, is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.36f, bw, rh * 0.72f};
             cv_button_s(cv, b, val, 0, 0, is);
         } else if (OVM_BUTTONS[it]) {   // a button
-            float bw = cv_text_w(OVM_BUTTONS[it], is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.39f, bw, rh * 0.78f}; cv_button_s(cv, b, OVM_BUTTONS[it], 0, 0, is);
+            float bw = cv_text_w(OVM_BUTTONS[it], is) + 2 * sh, b[4] = {x1 - bw, cy - rh * 0.36f, bw, rh * 0.72f}; cv_button_s(cv, b, OVM_BUTTONS[it], 0, 0, is);
         } else if (it == OVM_PAD) {   // face-button labels: by position | by label
             const char *const *seg = OVM_PADS; int cur = st >> 28 & 1;
             float hh = rh * 0.74f, segw = fmaxf(cv_text_w(seg[0], is), cv_text_w(seg[1], is)) + sh, x0 = x1 - 2 * segw;
@@ -702,7 +702,7 @@ static void ov_edit_panel(const ov_canvas *cv, int st, float W, float H) {
 static void ov_save_panel(const ov_canvas *cv, int st) {
     ov_srow rows[OVM_ROWS]; if (!dm_save_rows(rows)) return;
     float p[4] = {0, 0, (float)cv->w, (float)cv->h}, r[4]; ov_menu_rowrect(p, 0, r);
-    float rh = r[3], rw = r[2], gap = rh * 0.35f, room = rw - rh * 0.3f; int sel = (st >> 4 & 15) - 1, is0 = (int)fmaxf(1, roundf(rh * 0.56f / PF_CAP)), size[OVS_BACK + 1];
+    float rh = r[3], rw = r[2], gap = rh * 0.35f, room = rw - rh * 0.3f; int sel = (st >> 4 & 15) - 1, is0 = (int)fmaxf(1, roundf(rh * 0.42f / PF_CAP)), size[OVS_BACK + 1];
     for (int k = 0; k <= OVS_BACK; k++) size[k] = k == OVS_NOTE ? (int)fmaxf(1, roundf(is0 * 0.8f)) : is0;
     for (int row = 0; row < OVM_ROWS; row++) { const ov_srow *q = &rows[row]; int *s = &size[q->style];
         while (*s > 1 && cv_text_w(q->left, *s) + (q->right[0] ? gap + cv_text_w(q->right, *s) : 0) > room) --*s; }

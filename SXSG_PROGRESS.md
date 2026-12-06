@@ -294,3 +294,11 @@ git add -A && git commit -m "описание изменений" && git push or
 # Проверка обновлений апстрима (без перезаписи локальных правок):
 git fetch upstream && git log --oneline main..upstream/main
 ```
+
+## Сборка `opt46` (`versionCode=50`, 2026-12-06)
+- **Компактное меню паузы (`overlay_layout.h`, `gfx_vk_present.c`)**: `OV_MENU_W` уменьшен с `1.75f` до `1.16f`, `OV_MENU_ROW` `0.084f`, `OV_MENU_PAD` `0.024f`, `fit` `0.84f` (отступ сверху >= 7% экрана под кнопкой `≡`), шрифт в `ov_menu_panel` уменьшен с `0.62f` до `0.44f` (`0.42f` в выборе сохранений), табы/кнопки `0.72f`.
+- **Чистые 3 пресета графики без оранжево-коричневого тинта и без урезания `High` (`loader.c`, `front_android.c`)**:
+  - `0x1695f20` (`u_ssao_param.x`) исправлен с `0x1e2703e0` (`0.0f`, дававшего затемнение в оранжево-коричневый на Low/Medium) на `0x1e2e1000` (`fmov s0, #1.0`, штатно отключает SSAO без завала чёрного);
+  - Убраны 6 лишних патчей (`0x16d4cc8`, `0x16d5b2c`, `0x16d4d24`, `0x174b810`, `0x174bf24`, `0x1695394`, итого `71` слово Shadow + `4` Sonic): SSSS, SH LightField, IBL и reflection probes остаются активными, чтобы Low и Medium сохраняли нормальные чёрные тени/цвета и отчётливо различались между собой (Low: без теней, без Bloom, без локальных точечных источников, без отражений/декалей/облаков/тумана/scatter/detail; Medium: реальные каскадные тени `512x512x2`, Bloom, локальные источники, отражения/декали/облака, но без SSAO/SSR/Volumetric/Godray/LocalShadow; High: полный свет и свечение, `DM_VK_LRZ_TOUCH=0` и `DM_VK_CB_DRAWS=128` применяются только при `low_clock`, флагманы идут со стоковым `0`).
+- **Снижение нагрева на 60 FPS (`perf_android.c`)**: `hint_report` больше не отправляет в ADPF время простоя `SleepThread` (~16.6 мс при реальном replay `<40%` target и GPU `<85%` target), порог `warm_shadow`/`warm_soc` для Shadow снижен до `SoC >= 68°C` / `батарея >= 38°C` без троттлинга FPS (`DM_THERMAL_PACE=0`).
+- **APK**: `SonicXShadowGenerations-shadow120-1080-opt46.apk` (`versionCode=50`, `187678577` байт, SHA-256 `bf7adb0f661b757e55df62fce5c72c059c031b297f898988f05fc0cd07607293`).

@@ -1036,10 +1036,7 @@ void dm_game_quality_patch(int preset) {
         words[n++] = (game_code_word){main, 0x16fa86cu, preset == 0 ? 0x1e2703ebu : 0xbd40070bu, {0xbd40070bu, 0x1e2703ebu}}; // BloomJob::Execute bloomScale = 0.0f
         words[n++] = (game_code_word){main, 0x16fc234u, preset == 0 ? 0x2a1f03e9u : 0x39400129u, {0x39400129u, 0x2a1f03e9u}}; // Tonemap FxBloomParameter->enable
         words[n++] = (game_code_word){main, 0x16dcec8u, preset == 0 ? 0x2a1f03e8u : 0x39400128u, {0x39400128u, 0x2a1f03e8u}}; // CombineJob FxBloomParameter->enable
-        // 2. Native FxSeparableSSSParameter gating, live SHLightField (deferred_ambient), local light shadow, OcclusionCapsule, and Detail UBOs.
-        words[n++] = (game_code_word){main, 0x16d4cc8u, preset == 2 ? 0x39400108u : 0x2a1f03e8u, {0x39400108u, 0x2a1f03e8u}}; // DeferredShadingJob enable_ssss
-        words[n++] = (game_code_word){main, 0x16d5b2cu, preset == 2 ? 0x39408108u : 0x2a1f03e8u, {0x39408108u, 0x2a1f03e8u}}; // DeferredShadingJob enable_ssss_trans
-        words[n++] = (game_code_word){main, 0x16d4d24u, preset == 0 ? 0x2a1f03e8u : 0x3940d108u, {0x3940d108u, 0x2a1f03e8u}}; // DeferredShadingJob FxSHLightFieldParameter->enable (enable_deferred_ambient=0 on Low)
+        // 2. Native OcclusionCapsule, local light shadow, and Detail UBOs (keep SSSS and SHLightField intact on all tiers).
         words[n++] = (game_code_word){main, 0x16d4ce0u, preset == 0 ? 0x2a1f03f5u : 0x39404015u, {0x39404015u, 0x2a1f03f5u}}; // DeferredShadingJob FxOcclusionCapsuleParameter->enable
         words[n++] = (game_code_word){main, 0x16d5aacu, preset == 2 ? 0x1a9f07e8u : 0x2a1f03e8u, {0x1a9f07e8u, 0x2a1f03e8u}}; // DeferredShadingJob enable_local_light_shadow
         words[n++] = (game_code_word){main, 0x1695f3cu, preset == 0 ? 0x2a1f03e8u : 0x39404008u, {0x39404008u, 0x2a1f03e8u}}; // SceneParam FxOcclusionCapsuleParameter UBO enable
@@ -1051,7 +1048,7 @@ void dm_game_quality_patch(int preset) {
         words[n++] = (game_code_word){main, 0x16d4ee8u, preset == 2 ? 0x1a9f07e8u : 0x2a1f03e8u, {0x1a9f07e8u, 0x2a1f03e8u}}; // DeferredShadingJob enable_ssao OR result
         words[n++] = (game_code_word){main, 0x16d5078u, preset == 2 ? 0x39400d08u : 0x2a1f03e8u, {0x39400d08u, 0x2a1f03e8u}}; // DeferredShadingJob SSAO type==11 read
         words[n++] = (game_code_word){main, 0x16ef578u, preset == 2 ? 0x39402008u : 0x2a1f03e8u, {0x39402008u, 0x2a1f03e8u}}; // SSAO consumer enable
-        words[n++] = (game_code_word){main, 0x1695f20u, preset == 2 ? 0x1e280da0u : 0x1e2703e0u, {0x1e280da0u, 0x1e2703e0u}}; // SceneParam u_ao_param.x = 0.0f
+        words[n++] = (game_code_word){main, 0x1695f20u, preset == 2 ? 0x1e280da0u : 0x1e2e1000u, {0x1e280da0u, 0x1e2e1000u}}; // SceneParam u_ssao_param.x = 1.0f cleanly disables SSAO without crushing blacks
         // 4. Coordinated screen-space reflections (RLRJob + UBO/consumer sites): OFF on Low/Medium, ON on High.
         words[n++] = (game_code_word){main, 0x1706f8cu, preset == 2 ? 0x1a9f07e1u : 0x2a1f03e1u, {0x1a9f07e1u, 0x2a1f03e1u}}; // RLRJob::UpdateEnable
         words[n++] = (game_code_word){main, 0x1695ac4u, preset == 2 ? 0x394002c8u : 0x2a1f03e8u, {0x394002c8u, 0x2a1f03e8u}}; // RLR UBO enable #1
@@ -1112,22 +1109,15 @@ void dm_game_quality_patch(int preset) {
         words[n++] = (game_code_word){main, 0x0520690u, preset == 2 ? 0xf9000688u : 0x2901a689u, {0xf9000688u, 0x2901a689u}}; // SetFxRenderTargetSetting stp vs str x8
         words[n++] = (game_code_word){main, 0x166bc1cu, preset == 0 ? 0x52802008u : preset == 1 ? 0x52804008u : 0xb9400428u, {0xb9400428u, 0x52804008u, 0x52802008u}}; // FxRenderTargetSetting cb width compare
         words[n++] = (game_code_word){main, 0x166bc2cu, preset == 0 ? 0x52802008u : preset == 1 ? 0x52804008u : 0xb9400828u, {0xb9400828u, 0x52804008u, 0x52802008u}}; // FxRenderTargetSetting cb height compare
-        // 9. Live object lighting: IBL reflections, reflection probes, directional specular, and local point/spot lights.
+        // 9. Local point/spot light cuts (keep IBL, reflection probes, and directional specular intact so dark areas keep true blacks).
         words[n++] = (game_code_word){main, 0x174e22cu, preset == 0 ? 0x2a1f03e8u : 0x39404108u, {0x39404108u, 0x2a1f03e8u}}; // FxRenderOption->enableLocalLight=0 on Low (skips tile point-light loop)
         words[n++] = (game_code_word){main, 0x174ce58u, preset == 2 ? 0xb9401508u : 0x2a1f03e8u, {0xb9401508u, 0x2a1f03e8u}}; // FxRenderOption->localLightShadowCount=0 on Low/Med
-        words[n++] = (game_code_word){main, 0x174b810u, preset == 0 ? 0x1e2703e8u : 0xbd402508u, {0xbd402508u, 0x1e2703e8u}}; // u_ibl_param.x = 0.0f on Low (turns off IBL lighting on objects)
-        words[n++] = (game_code_word){main, 0x174bf24u, preset == 2 ? 0xa900250au : 0xa9007d1fu, {0xa900250au, 0xa9007d1fu}}; // g_probe_count = {0,0} on Low/Med (skips IBL probes)
-        words[n++] = (game_code_word){main, 0x1695394u, preset == 0 ? 0xb9001d1fu : 0xb9001d16u, {0xb9001d16u, 0xb9001d1fu}}; // enable_ibl_plus_directional_specular = 0 on Low
         if (!game_code_apply_words(words, n, preset)) return;
-        LOG("[quality] applied verified Shadow graphics preset: %s (bloom=%s, sh_gi=%s, detail=%s, local_shadow=%s, ssss=%s, ssr=%s, refl/decals/clouds/scatter/hfog=%s, ssao=%s, ibl=%s, probes=%s, local_lights=%s, shadows=%s)",
+        LOG("[quality] applied verified Shadow graphics preset: %s (bloom=%s, detail=%s, local_shadow=%s, ssr=%s, refl/decals/clouds/scatter/hfog=%s, ssao=%s, local_lights=%s, shadows=%s)",
             names[preset],
             preset == 0 ? "off" : "on",
             preset == 0 ? "off" : "on",
-            preset == 0 ? "off" : "on",
             preset == 2 ? "on" : "off",
-            preset == 2 ? "stock" : "off",
-            preset == 2 ? "on" : "off",
-            preset == 0 ? "off" : "on",
             preset == 2 ? "on" : "off",
             preset == 0 ? "off" : "on",
             preset == 2 ? "on" : "off",

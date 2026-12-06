@@ -13,7 +13,7 @@ static int unsetenv(const char *k) { char s[256]; snprintf(s, sizeof s, "%s=", k
 typedef int AWorkDuration;
 static AWorkDuration *g_wd;
 static void *g_hint = (void *)1;
-static int64_t g_hint_target = 16666667, g_frame_gpu = 6000000;
+static int64_t g_hint_target = 16666667, g_frame_gpu = 6000000, g_frame_replay = 0;
 static int64_t g_work_start, g_prev_present, g_pace, g_pq, now, observed_work;
 static uint64_t g_game_period;
 static int g_soc_c = 50, g_bat_c = 35, g_therm_status = 0; static int64_t g_temp_ts;

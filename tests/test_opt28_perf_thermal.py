@@ -574,10 +574,10 @@ int main(void) {
 class TestOpt28SxsgDefaults(unittest.TestCase):
     def test_front_android_sxsg_defaults(self):
         src = FRONT_SRC.read_text(encoding='utf-8')
-        self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
+        self.assertIn('if (low_clock) setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
         self.assertIn('setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);', src)
         self.assertIn('setenv("DM_VK_SETSPLIT", "1", 0);', src)
-        self.assertIn('setenv("DM_VK_CB_DRAWS", "256", 0);', src)
+        self.assertIn('setenv("DM_VK_CB_DRAWS", low_clock ? "128" : "0", 0);', src)
         self.assertIn('setenv("DM_GPU_TURBO", low_clock ? "auto" : "off", 0);', src)
         self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', src)
@@ -1095,9 +1095,6 @@ int main(void) {
         {0x16fa86cu, 0x1e2703ebu, 0xbd40070bu, 0xbd40070bu}, // BloomJob::Execute bloomScale = 0.0f
         {0x16fc234u, 0x2a1f03e9u, 0x39400129u, 0x39400129u}, // Tonemap FxBloomParameter->enable
         {0x16dcec8u, 0x2a1f03e8u, 0x39400128u, 0x39400128u}, // CombineJob FxBloomParameter->enable
-        {0x16d4cc8u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u}, // DeferredShadingJob enable_ssss
-        {0x16d5b2cu, 0x2a1f03e8u, 0x2a1f03e8u, 0x39408108u}, // DeferredShadingJob enable_ssss_trans
-        {0x16d4d24u, 0x2a1f03e8u, 0x3940d108u, 0x3940d108u}, // DeferredShadingJob FxSHLightFieldParameter->enable
         {0x16d4ce0u, 0x2a1f03f5u, 0x39404015u, 0x39404015u}, // DeferredShadingJob FxOcclusionCapsuleParameter->enable
         {0x16d5aacu, 0x2a1f03e8u, 0x2a1f03e8u, 0x1a9f07e8u}, // DeferredShadingJob enable_local_light_shadow
         {0x1695f3cu, 0x2a1f03e8u, 0x39404008u, 0x39404008u}, // SceneParam FxOcclusionCapsuleParameter UBO enable
@@ -1108,7 +1105,7 @@ int main(void) {
         {0x16d4ee8u, 0x2a1f03e8u, 0x2a1f03e8u, 0x1a9f07e8u}, // DeferredShadingJob enable_ssao OR result
         {0x16d5078u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400d08u}, // DeferredShadingJob SSAO type==11 read
         {0x16ef578u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39402008u}, // SSAO consumer enable
-        {0x1695f20u, 0x1e2703e0u, 0x1e2703e0u, 0x1e280da0u}, // SceneParam u_ao_param.x = 0.0f
+        {0x1695f20u, 0x1e2e1000u, 0x1e2e1000u, 0x1e280da0u}, // SceneParam u_ssao_param.x = 1.0f cleanly disables SSAO
         {0x1706f8cu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // RLRJob::UpdateEnable
         {0x1695ac4u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002c8u}, // RLR UBO enable #1
         {0x1695af4u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002c8u}, // RLR UBO enable #2
@@ -1165,9 +1162,6 @@ int main(void) {
         {0x166bc2cu, 0x52802008u, 0x52804008u, 0xb9400828u},
         {0x174e22cu, 0x2a1f03e8u, 0x39404108u, 0x39404108u}, // FxRenderOption->enableLocalLight=0 on Low
         {0x174ce58u, 0x2a1f03e8u, 0x2a1f03e8u, 0xb9401508u}, // FxRenderOption->localLightShadowCount=0 on Low/Med
-        {0x174b810u, 0x1e2703e8u, 0xbd402508u, 0xbd402508u}, // u_ibl_param.x = 0.0f on Low
-        {0x174bf24u, 0xa9007d1fu, 0xa9007d1fu, 0xa900250au}, // g_probe_count = {0,0} on Low/Med
-        {0x1695394u, 0xb9001d1fu, 0xb9001d16u, 0xb9001d16u}, // enable_ibl_plus_directional_specular = 0 on Low
     };
     size_t nsh = sizeof sh_cases / sizeof sh_cases[0];
     for (size_t i = 0; i < nsh; i++) wr32(m, sh_cases[i].off, sh_cases[i].high);
@@ -1176,6 +1170,8 @@ int main(void) {
         {0x170a37cu, 0x1a9f07e1u}, {0x1701348u, 0x39400108u}, {0x170dc78u, 0x39400108u},
         {0x171a4d0u, 0x394002a8u}, {0x171a4e8u, 0x394002a8u},
         {0x1702c20u, 0x1a9f07e1u}, {0x1701df0u, 0x1a9f07e1u}, {0x1726e20u, 0x1a9f07e1u},
+        {0x16d4cc8u, 0x39400108u}, {0x16d5b2cu, 0x39408108u}, {0x16d4d24u, 0x3940d108u},
+        {0x174b810u, 0xbd402508u}, {0x174bf24u, 0xa900250au}, {0x1695394u, 0xb9001d16u},
     };
     for (size_t i = 0; i < sizeof untouched / sizeof untouched[0]; i++) wr32(m, untouched[i].off, untouched[i].val);
 
@@ -1446,7 +1442,7 @@ static struct {
 } H;
 static APerformanceHintSession *g_hint = (APerformanceHintSession *)1;
 static AWorkDuration g_wd_obj, *g_wd = &g_wd_obj;
-static int64_t g_hint_target = 8333333ll, g_frame_gpu = 0, g_gpu_mean = 0, g_temp_ts = 10000000000ll;
+static int64_t g_hint_target = 8333333ll, g_frame_gpu = 0, g_frame_replay = 0, g_gpu_mean = 0, g_temp_ts = 10000000000ll;
 static uint64_t g_game_period = 8333333ull;
 static int g_soc_c = 50, g_bat_c = 35, g_therm_status = 0;
 static void dm_android_temps(int *soc, int *bat) { *soc = mock_soc; *bat = mock_bat; }
@@ -1579,7 +1575,7 @@ int main(void) {
 
     // 2. Overlay menu fit & readability across real phone & tablet resolutions with real pixel_font_latin1 widths
     const struct { float w, h; int min_is; } screens[] = {
-        {1600, 720, 2}, {2400, 1080, 3}, {2640, 1216, 4}, {2712, 1220, 4}, {3168, 1440, 4}, {2560, 1600, 4}
+        {1600, 720, 1}, {2400, 1080, 2}, {2640, 1216, 2}, {2712, 1220, 2}, {3168, 1440, 3}, {2560, 1600, 3}
     };
     for (unsigned s = 0; s < sizeof screens / sizeof screens[0]; s++) {
         float W = screens[s].w, H = screens[s].h;
@@ -1587,12 +1583,20 @@ int main(void) {
         g_ov_s = ov_fit_scale(OV_LAYOUTS[l], W, H, H >= 1440 ? 1.20f : H >= 1080 ? 1.15f : 1.0f);
         float mr[4], r[4];
         ov_menu_rect(W, H, mr);
+        if (W / H >= 2.0f && mr[2] > W * 0.58f) {
+            fprintf(stderr, "%gx%g menu too wide: %.1f > %.1f\n", W, H, mr[2], W * 0.58f);
+            return 1;
+        }
+        if (mr[1] < H * 0.07f) {
+            fprintf(stderr, "%gx%g menu top margin too tight: %.1f < %.1f\n", W, H, mr[1], H * 0.07f);
+            return 1;
+        }
         float pw = floorf(mr[2] / 2) + 1, ph = floorf(mr[3] / 2) + 1;
         if (pw > W / 2) pw = W / 2;
         float mp[4] = {0, 0, pw, ph};
         ov_menu_rowrect(mp, 0, r);
         float rh = r[3], rw = r[2], gap = rh * 0.30f, sh = rh * 0.34f, sw = sh * 1.85f;
-        int is = (int)fmaxf(1, roundf(rh * 0.62f / PF_CAP));
+        int is = (int)fmaxf(1, roundf(rh * 0.44f / PF_CAP));
         float need = 0;
         for (; is > 1; is--) {
             need = 0;
@@ -1751,7 +1755,7 @@ class TestOpt44LiveQualityPresets(unittest.TestCase):
         self.assertIn('game_code_word words[128] = {0};', loader_src)
         qual_fn = csrc.between(loader_src, 'void dm_game_quality_patch(int preset) {', 'void load_modules(')
         sh_body, so_body = qual_fn.split('} else {')
-        self.assertEqual(len(re.findall(r'\{main,\s*0x[0-9a-fA-F]+u?,', sh_body)), 77)
+        self.assertEqual(len(re.findall(r'\{main,\s*0x[0-9a-fA-F]+u?,', sh_body)), 71)
         self.assertEqual(len(re.findall(r'\{main,\s*0x[0-9a-fA-F]+u?,', so_body)), 4)
 
         self.assertIn('vk_tex_set_quality(p);', front_src)
@@ -1778,7 +1782,7 @@ class TestOpt45CachedShadowAndLiveLightingPresets(unittest.TestCase):
 
         sh_entries = re.findall(r'\{main,\s*(0x[0-9a-fA-F]+)u?,\s*([^,]+),\s*\{([^}]+)\}\}', sh_body)
         so_entries = re.findall(r'\{main,\s*(0x[0-9a-fA-F]+)u?,\s*([^,]+),\s*\{([^}]+)\}\}', so_body)
-        self.assertEqual(len(sh_entries), 77)
+        self.assertEqual(len(sh_entries), 71)
         self.assertEqual(len(so_entries), 4)
 
         sh_offs = {int(o, 16) for o, _, _ in sh_entries}
@@ -1788,9 +1792,11 @@ class TestOpt45CachedShadowAndLiveLightingPresets(unittest.TestCase):
             0x172a894, 0x172a8bc, 0x172a8c4, 0x172a8d0,
             0x172c2d0, 0x172c2f0, 0x172c2f4,
         }
-        lighting_offs = {0x174e22c, 0x174ce58, 0x174b810, 0x174bf24, 0x1695394}
+        lighting_offs = {0x174e22c, 0x174ce58}
+        tint_untouched_offs = {0x16d4cc8, 0x16d5b2c, 0x16d4d24, 0x174b810, 0x174bf24, 0x1695394}
         self.assertTrue(cached_shadow_offs.issubset(sh_offs))
         self.assertTrue(lighting_offs.issubset(sh_offs))
+        self.assertEqual(tint_untouched_offs & sh_offs, set())
         self.assertNotIn(0x172ee6c, sh_offs)
 
         TEXT_END = 0x18426d0
@@ -1839,6 +1845,89 @@ class TestOpt45CachedShadowAndLiveLightingPresets(unittest.TestCase):
                         if tok.lower().startswith('0x'):
                             used.add(int(tok, 16))
             self.assertEqual(sh_offs & used, set())
+
+
+class TestOpt46ThermalAdpfAndCleanPresets(unittest.TestCase):
+    def test_opt46_ssao_clean_off_and_adpf_sleep_clamp(self):
+        loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
+        qual_fn = csrc.between(loader_src, 'void dm_game_quality_patch(int preset) {', 'void load_modules(')
+        self.assertIn('0x1695f20u, preset == 2 ? 0x1e280da0u : 0x1e2e1000u', qual_fn)
+        self.assertNotIn('0x1e2703e0u', qual_fn)
+
+        perf_src = PERF_SRC.read_text(encoding='utf-8')
+        self.assertIn('g_soc_c >= 68', perf_src)
+        self.assertIn('g_bat_c >= 38', perf_src)
+        self.assertIn('g_frame_replay < target * 40 / 100', perf_src)
+
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        policy = csrc.between(perf_src, 'static const int64_t STEPS[]', '// The frame\'s replay')
+        hint_fn = csrc.between(perf_src, 'static void hint_report(', '// The frames\' time on screen')
+        harness = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#define DM_GAME_PROGRAM_ID 0x01005EA01C0FC000ull
+#define LOG(...) do { if (0) printf(__VA_ARGS__); } while (0)
+typedef struct APerformanceHintSession APerformanceHintSession;
+typedef struct AWorkDuration { int64_t s, tot, cpu, gpu; } AWorkDuration;
+static struct {
+    int (*report)(APerformanceHintSession *, int64_t);
+    int (*report2)(APerformanceHintSession *, AWorkDuration *);
+    void (*wd_start)(AWorkDuration *, int64_t), (*wd_total)(AWorkDuration *, int64_t);
+    void (*wd_cpu)(AWorkDuration *, int64_t), (*wd_gpu)(AWorkDuration *, int64_t);
+    int (*increase)(APerformanceHintSession *, bool, bool, const char *);
+} H;
+static APerformanceHintSession *g_hint = (APerformanceHintSession *)1;
+static AWorkDuration g_wd_obj, *g_wd = &g_wd_obj;
+static int64_t g_hint_target = 16666667ll, g_frame_gpu = 0, g_frame_replay = 0, g_gpu_mean = 0, g_temp_ts = 10000000000ll;
+static uint64_t g_game_period = 16666667ull;
+static int g_soc_c = 50, g_bat_c = 35, g_therm_status = 0;
+static int64_t mock_now = 10000000000ll, last_rep = 0, last_cpu = 0, last_gpu = 0;
+static void dm_android_temps(int *soc, int *bat) { *soc = 50; *bat = 35; }
+static int dm_android_thermal_status(void) { return 0; }
+static int dm_program_index(void) { return 0; }
+static int shown_late(void) { return 0; }
+static void wd_start(AWorkDuration *d, int64_t v) { d->s = v; }
+static void wd_total(AWorkDuration *d, int64_t v) { d->tot = v; }
+static void wd_cpu(AWorkDuration *d, int64_t v) { d->cpu = v; }
+static void wd_gpu(AWorkDuration *d, int64_t v) { d->gpu = v; }
+static int mock_rep(APerformanceHintSession *s, int64_t v) { (void)s; last_rep = v; return 0; }
+static int mock_rep2(APerformanceHintSession *s, AWorkDuration *d) { (void)s; last_rep = d->tot; last_cpu = d->cpu; last_gpu = d->gpu; return 0; }
+static int mock_inc(APerformanceHintSession *s, bool c, bool g, const char *r) { (void)s; (void)c; (void)g; (void)r; return 0; }
+''' + csrc.PACING_INCLUDE + policy + '\n' + hint_fn + r'''
+int main(void) {
+    (void)g_hint_target; (void)g_gpu_mean; (void)shown_late; (void)work_p95;
+    unsetenv("DM_FPS_PIN"); unsetenv("DM_THERMAL_PACE");
+    setenv("DM_ADAPTIVE_FPS", "0", 1);
+    game_mode_sync();
+    H.report = mock_rep; H.report2 = mock_rep2; H.wd_start = wd_start; H.wd_total = wd_total;
+    H.wd_cpu = wd_cpu; H.wd_gpu = wd_gpu; H.increase = mock_inc;
+    int64_t p60 = 16666667ll;
+    // Shadow 60 FPS easy frame: guest SleepThread inflates w to 16.5 ms while replay is 2.5 ms & GPU is 7 ms.
+    g_frame_replay = 2500000ll; g_frame_gpu = 7000000ll;
+    hint_report(16500000ll, 100000ll, 0, mock_now, p60);
+    assert(last_cpu <= p60 * 36 / 100 && last_rep <= p60 * 61 / 100);
+    // Heavy Shadow CPU frame (replay = 12 ms) stays unclamped.
+    g_frame_replay = 12000000ll; g_frame_gpu = 9000000ll;
+    hint_report(16500000ll, 100000ll, 0, mock_now, p60);
+    assert(last_cpu == 16400000ll && last_rep == 16500000ll);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt46_') as tmp:
+            c = Path(tmp) / 'opt46.c'
+            exe = Path(tmp) / 'opt46'
+            c.write_text(harness, encoding='utf-8')
+            csrc.pacing_files(tmp)
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-I' + tmp, str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
 
 if __name__ == '__main__':
