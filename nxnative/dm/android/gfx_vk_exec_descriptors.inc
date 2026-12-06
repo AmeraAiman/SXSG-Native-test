@@ -231,9 +231,7 @@ static int tex_desc_for(int st, const dmsv_bind *b, uint64_t h, VkDescriptorImag
         }
         if (ii->imageView) {
             num = view_num(t, v);
-            // Aliased RenderGraph targets stay valid across frames in persistent caches
-            // (alias_check is log-only and img_drop bumps g_view_drop_gen).
-            if (im && !im->lin_mem && !im->pkg_sparse && !(im->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE)))
+            if (im && !im->lin_mem && !im->novl && !im->pkg_sparse && !(im->flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET | NVN_TEXTURE_FLAGS_SPARSE)))
                 pk = im->packaged ? 2 : 1;
             g_tvc[ck].epoch = g_set_epoch; g_tvc[ck].gen = gtex; g_tvc[ck].vdrop = vdrop; g_tvc[ck].dirty = dnow; g_tvc[ck].pkg_rel = prel;
             g_tvc[ck].tid = tid; g_tvc[ck].dim = b->dim; g_tvc[ck].arr = b->flags & 1; g_tvc[ck].v = ii->imageView; g_tvc[ck].im = im;

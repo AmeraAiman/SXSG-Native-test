@@ -808,7 +808,7 @@ static vkshader_t *vk_shader_q(uint64_t key, int stage, int quiet) {
     // 94% of its draws, 5 ms a frame). Up to half the device's limit per stage, as the vertex and fragment sets share a pipeline layout. DM_VK_DYN_UBO=0: none.
     static int dyn_on = -1, dyn_sb_on = -1;
     if (dyn_on < 0) { const char *e = getenv("DM_VK_DYN_UBO"); dyn_on = !(e && !atoi(e)); }
-    if (dyn_sb_on < 0) { const char *e = getenv("DM_VK_DYN_SSBO"); dyn_sb_on = !(e && !atoi(e)); }
+    if (dyn_sb_on < 0) { const char *e = getenv("DM_VK_DYN_SSBO"); dyn_sb_on = (e && atoi(e) != 0); }
     uint32_t dynmax_ub = dyn_on ? V.props.limits.maxDescriptorSetUniformBuffersDynamic / 2 : 0;
     uint32_t dynmax_sb = (dyn_on && dyn_sb_on && V.props.limits.minStorageBufferOffsetAlignment <= 256)
         ? V.props.limits.maxDescriptorSetStorageBuffersDynamic / 2 : 0;

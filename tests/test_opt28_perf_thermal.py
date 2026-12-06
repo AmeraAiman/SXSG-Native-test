@@ -1290,9 +1290,10 @@ class TestOpt39QualityAndDescriptorCache(unittest.TestCase):
         self.assertIn('uint32_t dp_used[10]', core_src)
 
         self.assertIn('DM_VK_DYN_SSBO', shader_src)
+        self.assertIn('dyn_sb_on = (e && atoi(e) != 0);', shader_src)
         self.assertIn('VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC', shader_src)
 
-        self.assertNotIn('&& !im->novl &&', desc_src)
+        self.assertIn('&& !im->novl &&', desc_src)
         self.assertIn('MEMO_SB = 16', desc_src)
         self.assertIn('MEMO_WAYS = 16', desc_src)
         self.assertIn('static void sbuf_desc(', desc_src)
@@ -2277,13 +2278,16 @@ int main(void) {
 
 
 class TestOpt50AudioHighLightsThermal(unittest.TestCase):
-    def test_opt51_audio_high_lights_and_adpf_thermal(self):
+    def test_opt52_audio_high_lights_and_adpf_thermal(self):
         front_src = FRONT_SRC.read_text(encoding='utf-8')
         aa_src = (ROOT / 'nxnative/dm/android/compat/audiotoolbox_aaudio.c').read_text(encoding='utf-8')
         ha_src = (ROOT / 'nxnative/dm/host/hle_audio.c').read_text(encoding='utf-8')
         pc_src = (ROOT / 'nxnative/dm/android/gfx_vk_pipeline_cache.inc').read_text(encoding='utf-8')
         pres_src = (ROOT / 'nxnative/dm/android/gfx_vk_present.c').read_text(encoding='utf-8')
         perf_src = PERF_SRC.read_text(encoding='utf-8')
+        shader_src = SHADER_SRC.read_text(encoding='utf-8')
+        desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
+        tsv_src = (ROOT / 'nxnative/dm/settings.tsv').read_text(encoding='utf-8')
 
         # 1. Audio restored to low-latency 5 ms callbacks & untouched RT threads
         self.assertNotIn('DM_AAUDIO_LOW_LATENCY', front_src)
@@ -2292,7 +2296,10 @@ class TestOpt50AudioHighLightsThermal(unittest.TestCase):
         for fn in ('static void *event_notify(', 'static void *null_sink('):
             self.assertNotIn('dm_perf_guest_thread', ha_src[ha_src.index(fn):ha_src.index(fn) + 400])
 
-        # 2. High preset object lights (DM_VK_FP16=1) + cool/fast GPU (LRZ_TOUCH=0, FAST_SSSS=1, flagship CS FP32), PCACHE_ABI=11
+        # 2. High preset object lights: static SSBO (DM_VK_DYN_SSBO=0), !im->novl guard, DM_VK_FP16=1, cool GPU defaults, PCACHE_ABI=11 preserved
+        self.assertIn('dyn_sb_on = (e && atoi(e) != 0);', shader_src)
+        self.assertIn('DM_VK_DYN_SSBO\tbool\t0\t', tsv_src)
+        self.assertIn('&& !im->novl &&', desc_src)
         sxsg_block = csrc.between(front_src, 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)', 'g_program_index =')
         self.assertIn('setenv("DM_VK_FP16", "1", 0);', sxsg_block)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', sxsg_block)
@@ -2358,19 +2365,27 @@ int main(void) {
     H.wd_cpu = wd_cpu; H.wd_gpu = wd_gpu; H.increase = mock_inc;
     int64_t p60 = 16666667ll;
 
-    // 1. On-time High Shadow frame: replay 6.5 ms (39%), GPU 13.5 ms (81%), w 16.6 ms, late 0
-    //    -> rep_cpu trimmed to 78% (<= 80% cap on GPU-bound frame), full gpu preserved, NO increase on on-time frames!
+    // 1. High Shadow frame where replay is 6.5 ms (39%) but real cpu_w (w - pq) is 16.5 ms and gpu_w is 13.5 ms:
+    //    NO false g_frame_replay CPU trim starving Shadow's main thread! Full cpu_w and gpu_w are reported, NO increase on on-time frames.
     g_soc_c = 55; g_bat_c = 34; g_therm_status = 0; mock_late = 0;
     g_frame_replay = 6500000ll; g_frame_gpu = 13500000ll;
     for (int i = 0; i < 6; i++) {
         mock_now += 2000000000ll;
         hint_report(16600000ll, 100000ll, 0, mock_now, p60);
     }
-    assert(last_cpu == p60 * 78 / 100 && last_gpu == 13500000ll);
+    assert(last_cpu == 16500000ll && last_gpu == 13500000ll);
     assert(inc_calls == 0);
 
-    // 2. Over-budget High frame before frames drop (w=17.6 ms > 105%, GPU 13.5 ms > 70%, late=0):
+    // 2. GPU-bound frame with genuinely fast real CPU (cpu_w = 9.0 ms < 70%, gpu_w = 14.0 ms > 80%):
+    //    caps rep_w <= p60 while preserving real cpu_w (<= 80% cap).
+    g_frame_gpu = 14000000ll;
+    mock_now += 2000000000ll;
+    hint_report(18000000ll, 9000000ll, 0, mock_now, p60);
+    assert(last_cpu == 9000000ll && last_rep <= p60);
+
+    // 3. Over-budget High frame before frames drop (w=17.6 ms > 105%, GPU 13.5 ms > 70%, late=0):
     //    responsive ADPF triggers H.increase(want_gpu=true) immediately after 4 frames so FPS does not float.
+    g_frame_gpu = 13500000ll;
     for (int i = 0; i < 4; i++) {
         mock_now += 2000000000ll;
         hint_report(17600000ll, 100000ll, 0, mock_now, p60);

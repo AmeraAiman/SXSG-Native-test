@@ -394,21 +394,12 @@ static void hint_report(int64_t w, int64_t pq, int64_t pace, int64_t now, int64_
         int64_t est_w = est_cpu > gpu_w ? est_cpu : gpu_w;
         if (est_w < target * 82 / 100) est_w = target * 82 / 100;
         if (rep_w > est_w) rep_w = est_w;
-    } else if (!sonic && target > 0 && g_frame_replay > 0 && g_frame_replay < target * 60 / 100 && gpu_w <= target * 95 / 100 && w <= target * 105 / 100 && shown_late() <= 1) {
-        // High-preset 60 FPS Shadow frames still carry SleepThread idle time in cpu_w; trim CPU report to real work while preserving full gpu_w.
-        int64_t est_cpu = g_frame_replay * 2;
-        if (est_cpu < target * 75 / 100) est_cpu = target * 75 / 100;
-        if (est_cpu > target * 86 / 100) est_cpu = target * 86 / 100;
-        if (rep_cpu > est_cpu) rep_cpu = est_cpu;
-        int64_t est_w = est_cpu > gpu_w ? est_cpu : gpu_w;
-        if (est_w < target * 85 / 100) est_w = target * 85 / 100;
-        if (rep_w > est_w) rep_w = est_w;
     }
-    if (gpu_w > target * 80 / 100 && (!sonic ? (g_frame_replay > 0 && g_frame_replay < target * 50 / 100) : (cpu_w < target * 70 / 100))) {
-        // GPU-bound frame with fast CPU: cap reported CPU work so ADPF doesn't peg CPU/L3/DDR voltage while waiting on GPU.
+    if (gpu_w > target * 80 / 100 && cpu_w < target * 70 / 100) {
+        // GPU-bound frame with fast CPU: cap reported CPU work so ADPF doesn't peg Prime cores unnecessarily.
         int64_t ccap = target * 80 / 100;
         if (rep_cpu > ccap) rep_cpu = ccap;
-        if (w <= target * 105 / 100 && rep_w > target) rep_w = target;
+        if (rep_w > target) rep_w = target;
     }
     static int damp = -1;
     if (damp < 0) { const char *e = getenv("DM_ADPF_THERM_DAMP"); damp = !(e && !atoi(e)); }
