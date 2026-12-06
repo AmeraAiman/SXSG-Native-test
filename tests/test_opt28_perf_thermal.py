@@ -574,15 +574,15 @@ int main(void) {
 class TestOpt28SxsgDefaults(unittest.TestCase):
     def test_front_android_sxsg_defaults(self):
         src = FRONT_SRC.read_text(encoding='utf-8')
-        self.assertNotIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
+        self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', src)
         self.assertIn('setenv("DM_VK_ZEROCOPY_LAZY", "1", 0);', src)
         self.assertIn('setenv("DM_VK_SETSPLIT", "1", 0);', src)
         self.assertIn('setenv("DM_VK_CB_DRAWS", "0", 0);', src)
         self.assertIn('setenv("DM_GPU_TURBO", "off", 0);', src)
-        self.assertIn('setenv("DM_VK_FP16", low_clock ? "1" : "0", 0);', src)
+        self.assertIn('setenv("DM_VK_FP16", "1", 0);', src)
         self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', src)
         self.assertIn('setenv("DM_VK_PQ_MAX", "2", 0);', src)
-        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', src)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', src)
         self.assertIn('setenv("DM_YIELD_BACKOFF", "250:300", 0);', src)
         self.assertIn('setenv("DM_SPIN_POLL", "300", 0);', src)
         self.assertIn('setenv("DM_SXS_FAST_AO", "1", 0);', src)
@@ -1010,7 +1010,7 @@ int main(void) {
         loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
         desc_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_descriptors.inc').read_text(encoding='utf-8')
 
-        self.assertIn('PCACHE_ABI=10', pcache_src)
+        self.assertIn('PCACHE_ABI=11', pcache_src)
         self.assertIn('void dm_perf_guest_thread(void)', perf_src)
         self.assertIn('dm_perf_guest_thread()', hle_src)
         self.assertIn('setenv("DM_PIN_GUEST", "perf", 0);', front_src)
@@ -2277,7 +2277,7 @@ int main(void) {
 
 
 class TestOpt50AudioHighLightsThermal(unittest.TestCase):
-    def test_opt50_audio_high_glow_and_high_adpf_thermal(self):
+    def test_opt51_audio_high_lights_and_adpf_thermal(self):
         front_src = FRONT_SRC.read_text(encoding='utf-8')
         aa_src = (ROOT / 'nxnative/dm/android/compat/audiotoolbox_aaudio.c').read_text(encoding='utf-8')
         ha_src = (ROOT / 'nxnative/dm/host/hle_audio.c').read_text(encoding='utf-8')
@@ -2292,10 +2292,15 @@ class TestOpt50AudioHighLightsThermal(unittest.TestCase):
         for fn in ('static void *event_notify(', 'static void *null_sink('):
             self.assertNotIn('dm_perf_guest_thread', ha_src[ha_src.index(fn):ha_src.index(fn) + 400])
 
-        # 2. High preset object lights: Adreno LRZ touch restored & flagship SSSS kept stock, PCACHE_ABI=10
-        self.assertNotIn('DM_VK_LRZ_TOUCH', csrc.between(front_src, 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)', 'g_program_index ='))
-        self.assertIn('setenv("DM_SXS_FAST_SSSS", low_clock ? "1" : "0", 0);', front_src)
-        self.assertIn('PCACHE_ABI=10', pc_src)
+        # 2. High preset object lights (DM_VK_FP16=1) + cool/fast GPU (LRZ_TOUCH=0, FAST_SSSS=1, flagship CS FP32), PCACHE_ABI=11
+        sxsg_block = csrc.between(front_src, 'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)', 'g_program_index =')
+        self.assertIn('setenv("DM_VK_FP16", "1", 0);', sxsg_block)
+        self.assertIn('setenv("DM_VK_FP16_CS", low_clock ? "1" : "0", 0);', sxsg_block)
+        self.assertIn('setenv("DM_VK_LRZ_TOUCH", "0", 0);', sxsg_block)
+        self.assertIn('setenv("DM_SXS_FAST_SSSS", "1", 0);', sxsg_block)
+        self.assertIn('PCACHE_ABI=11', pc_src)
+        self.assertIn('g_soc_c >= 76', perf_src)
+        self.assertIn('g_bat_c >= 40', perf_src)
 
         # 3. High present thermal: EASU requires sharp >= 0.65f and < 60C / 36C
         self.assertIn('sharp >= 0.65f && !present_is_warm()', pres_src)
@@ -2354,23 +2359,21 @@ int main(void) {
     int64_t p60 = 16666667ll;
 
     // 1. On-time High Shadow frame: replay 6.5 ms (39%), GPU 13.5 ms (81%), w 16.6 ms, late 0
-    //    -> rep_cpu trimmed to <= 80% (cap at 80% on GPU-bound frame, not 99%), full gpu preserved, NO false GPU turbo spike!
+    //    -> rep_cpu trimmed to 78% (<= 80% cap on GPU-bound frame), full gpu preserved, NO increase on on-time frames!
     g_soc_c = 55; g_bat_c = 34; g_therm_status = 0; mock_late = 0;
     g_frame_replay = 6500000ll; g_frame_gpu = 13500000ll;
-    hint_report(16600000ll, 100000ll, 0, mock_now, p60);
-    assert(last_cpu == p60 * 78 / 100 && last_gpu == 13500000ll);
     for (int i = 0; i < 6; i++) {
         mock_now += 2000000000ll;
-        hint_report(17600000ll, 100000ll, 0, mock_now, p60);
+        hint_report(16600000ll, 100000ll, 0, mock_now, p60);
     }
+    assert(last_cpu == p60 * 78 / 100 && last_gpu == 13500000ll);
     assert(inc_calls == 0);
 
-    // 2. GPU-heavy High frame with late frames (GPU 14.0 ms > 70% + shown_late=3): DOES trigger H.increase(want_gpu=true).
-    mock_late = 3;
-    g_frame_replay = 6500000ll; g_frame_gpu = 14000000ll;
-    for (int i = 0; i < 5; i++) {
+    // 2. Over-budget High frame before frames drop (w=17.6 ms > 105%, GPU 13.5 ms > 70%, late=0):
+    //    responsive ADPF triggers H.increase(want_gpu=true) immediately after 4 frames so FPS does not float.
+    for (int i = 0; i < 4; i++) {
         mock_now += 2000000000ll;
-        hint_report(18500000ll, 100000ll, 0, mock_now, p60);
+        hint_report(17600000ll, 100000ll, 0, mock_now, p60);
     }
     assert(inc_calls >= 1 && inc_gpu == true);
     return 0;
