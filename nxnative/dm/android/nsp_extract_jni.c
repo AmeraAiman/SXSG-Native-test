@@ -43,20 +43,20 @@ static void jni_progress_cb(
 static int read_asset_all(AAssetManager *mgr, const char *asset_path, uint8_t **out_buf, size_t *out_len, char *err, size_t err_cap) {
     AAsset *a = AAssetManager_open(mgr, asset_path, AASSET_MODE_STREAMING);
     if (!a) {
-        snprintf(err, err_cap, "В APK отсутствует ресурс assets/%s.", asset_path);
+        snprintf(err, err_cap, "Missing APK asset assets/%s.", asset_path);
         return -1;
     }
     off64_t len64 = AAsset_getLength64(a);
     if (len64 <= 0 || len64 > (64ll << 20)) {
         AAsset_close(a);
-        snprintf(err, err_cap, "Некорректный размер assets/%s.", asset_path);
+        snprintf(err, err_cap, "Invalid size for assets/%s.", asset_path);
         return -1;
     }
     size_t len = (size_t)len64;
     uint8_t *buf = malloc(len);
     if (!buf) {
         AAsset_close(a);
-        snprintf(err, err_cap, "Не хватает памяти (%zu Б) для assets/%s.", len, asset_path);
+        snprintf(err, err_cap, "Out of memory (%zu B) for assets/%s.", len, asset_path);
         return -1;
     }
     size_t done = 0;
@@ -65,7 +65,7 @@ static int read_asset_all(AAssetManager *mgr, const char *asset_path, uint8_t **
         if (r <= 0) {
             free(buf);
             AAsset_close(a);
-            snprintf(err, err_cap, "Ошибка чтения assets/%s.", asset_path);
+            snprintf(err, err_cap, "Failed to read assets/%s.", asset_path);
             return -1;
         }
         done += (size_t)r;
@@ -86,14 +86,14 @@ static int copy_asset_to_file(
     size_t err_cap) {
     AAsset *a = AAssetManager_open(mgr, asset_path, AASSET_MODE_STREAMING);
     if (!a) {
-        snprintf(err, err_cap, "В APK отсутствует ресурс assets/%s.", asset_path);
+        snprintf(err, err_cap, "Missing APK asset assets/%s.", asset_path);
         return -1;
     }
     uint64_t total = (uint64_t)AAsset_getLength64(a);
     int fd = open(dst_path, O_WRONLY | O_CREAT | O_TRUNC, 0664);
     if (fd < 0) {
         AAsset_close(a);
-        snprintf(err, err_cap, "Не удалось создать %s: %s", dst_path, strerror(errno));
+        snprintf(err, err_cap, "Failed to create %s: %s", dst_path, strerror(errno));
         return -1;
     }
     size_t buf_sz = 1u << 20;
@@ -101,7 +101,7 @@ static int copy_asset_to_file(
     if (!buf) {
         close(fd);
         AAsset_close(a);
-        snprintf(err, err_cap, "Не хватает памяти для копирования шейдеров.");
+        snprintf(err, err_cap, "Out of memory while copying shaders.");
         return -1;
     }
     jni_progress_cb(pctx, stage_label, 0, total, 0, 1);
@@ -110,7 +110,7 @@ static int copy_asset_to_file(
     for (;;) {
         int r = AAsset_read(a, buf, buf_sz);
         if (r < 0) {
-            snprintf(err, err_cap, "Ошибка чтения assets/%s.", asset_path);
+            snprintf(err, err_cap, "Failed to read assets/%s.", asset_path);
             rc = -1;
             break;
         }
@@ -120,7 +120,7 @@ static int copy_asset_to_file(
             ssize_t w = write(fd, buf + wdone, (size_t)r - wdone);
             if (w < 0) {
                 if (errno == EINTR) continue;
-                snprintf(err, err_cap, "Ошибка записи %s: %s", dst_path, strerror(errno));
+                snprintf(err, err_cap, "Failed to write %s: %s", dst_path, strerror(errno));
                 rc = -1;
                 break;
             }
@@ -143,7 +143,7 @@ static int write_default_configs(const char *out_dir, char *err, size_t err_cap)
     if (access(p, F_OK) != 0) {
         int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0664);
         if (fd < 0) {
-            snprintf(err, err_cap, "Не удалось создать env.txt: %s", strerror(errno));
+            snprintf(err, err_cap, "Failed to create env.txt: %s", strerror(errno));
             return -1;
         }
         static const char env_txt[] =
@@ -152,7 +152,7 @@ static int write_default_configs(const char *out_dir, char *err, size_t err_cap)
         ssize_t w = write(fd, env_txt, sizeof(env_txt) - 1);
         close(fd);
         if (w != (ssize_t)(sizeof(env_txt) - 1)) {
-            snprintf(err, err_cap, "Не удалось записать env.txt.");
+            snprintf(err, err_cap, "Failed to write env.txt.");
             return -1;
         }
     }
@@ -160,7 +160,7 @@ static int write_default_configs(const char *out_dir, char *err, size_t err_cap)
     snprintf(p, sizeof(p), "%s/nx2a-data.json", out_dir);
     int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0664);
     if (fd < 0) {
-        snprintf(err, err_cap, "Не удалось создать nx2a-data.json: %s", strerror(errno));
+        snprintf(err, err_cap, "Failed to create nx2a-data.json: %s", strerror(errno));
         return -1;
     }
     static const char meta_json[] =
@@ -179,7 +179,7 @@ static int write_default_configs(const char *out_dir, char *err, size_t err_cap)
     ssize_t w = write(fd, meta_json, sizeof(meta_json) - 1);
     close(fd);
     if (w != (ssize_t)(sizeof(meta_json) - 1)) {
-        snprintf(err, err_cap, "Не удалось записать nx2a-data.json.");
+        snprintf(err, err_cap, "Failed to write nx2a-data.json.");
         return -1;
     }
     return 0;
@@ -197,7 +197,7 @@ Java_org_nx2a_NspExtractor_nativeExtract(
     (void)cls;
     char err[512] = "";
     if (!keys_arr || !asset_mgr_obj || !out_dir_j) {
-        return (*env)->NewStringUTF(env, "Некорректные параметры запуска распаковки.");
+        return (*env)->NewStringUTF(env, "Invalid extraction launch arguments.");
     }
 
     const char *out_dir = (*env)->GetStringUTFChars(env, out_dir_j, NULL);
@@ -206,14 +206,14 @@ Java_org_nx2a_NspExtractor_nativeExtract(
     if (!out_dir || !keys_bytes || keys_len <= 0) {
         if (keys_bytes) (*env)->ReleaseByteArrayElements(env, keys_arr, keys_bytes, JNI_ABORT);
         if (out_dir) (*env)->ReleaseStringUTFChars(env, out_dir_j, out_dir);
-        return (*env)->NewStringUTF(env, "Не удалось прочитать prod.keys или каталог назначения.");
+        return (*env)->NewStringUTF(env, "Failed to read prod.keys or destination directory.");
     }
 
     AAssetManager *mgr = AAssetManager_fromJava(env, asset_mgr_obj);
     if (!mgr) {
         (*env)->ReleaseByteArrayElements(env, keys_arr, keys_bytes, JNI_ABORT);
         (*env)->ReleaseStringUTFChars(env, out_dir_j, out_dir);
-        return (*env)->NewStringUTF(env, "Не удалось открыть AssetManager APK.");
+        return (*env)->NewStringUTF(env, "Failed to open APK AssetManager.");
     }
 
     jni_prog_ctx_t pctx = { .env = env, .cb_obj = cb_obj, .mid = NULL };
@@ -248,12 +248,12 @@ Java_org_nx2a_NspExtractor_nativeExtract(
     if (rc == 0) {
         char dst[1024];
         snprintf(dst, sizeof(dst), "%s/shaders.dmsv", out_dir);
-        rc = copy_asset_to_file(mgr, "shaders/shadow.dmsv", dst, "Shadow Generations: шейдеры", &pctx, err, sizeof(err));
+        rc = copy_asset_to_file(mgr, "shaders/shadow.dmsv", dst, "Shadow Generations: shaders", &pctx, err, sizeof(err));
     }
     if (rc == 0) {
         char dst[1024];
         snprintf(dst, sizeof(dst), "%s/program1/shaders.dmsv", out_dir);
-        rc = copy_asset_to_file(mgr, "shaders/sonic.dmsv", dst, "Sonic Generations: шейдеры", &pctx, err, sizeof(err));
+        rc = copy_asset_to_file(mgr, "shaders/sonic.dmsv", dst, "Sonic Generations: shaders", &pctx, err, sizeof(err));
     }
     if (rc == 0) {
         rc = write_default_configs(out_dir, err, sizeof(err));
@@ -262,5 +262,5 @@ Java_org_nx2a_NspExtractor_nativeExtract(
     (*env)->ReleaseByteArrayElements(env, keys_arr, keys_bytes, JNI_ABORT);
     (*env)->ReleaseStringUTFChars(env, out_dir_j, out_dir);
 
-    return (rc == 0) ? NULL : (*env)->NewStringUTF(env, err[0] ? err : "Неизвестная ошибка распаковки.");
+    return (rc == 0) ? NULL : (*env)->NewStringUTF(env, err[0] ? err : "Unknown extraction error.");
 }

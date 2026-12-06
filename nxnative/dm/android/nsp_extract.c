@@ -108,14 +108,14 @@ static int mkdir_p(const char *path) {
 static int write_file_bytes(const char *path, const uint8_t *data, size_t len, char *err, size_t err_cap) {
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0664);
     if (fd < 0) {
-        set_err(err, err_cap, "Не удалось создать файл %s: %s", path, strerror(errno));
+        set_err(err, err_cap, "Failed to create file %s: %s", path, strerror(errno));
         return -1;
     }
     int rc = write_all(fd, data, len);
     int saved_err = errno;
     close(fd);
     if (rc != 0) {
-        set_err(err, err_cap, "Ошибка записи %s: %s", path, strerror(saved_err));
+        set_err(err, err_cap, "Failed to write %s: %s", path, strerror(saved_err));
         return -1;
     }
     return 0;
@@ -516,7 +516,7 @@ static int parse_prod_keys(const uint8_t *buf, size_t len, keyset_t *ks, char *e
         }
     }
     if (!ks->has_header_key) {
-        set_err(err, err_cap, "В файле prod.keys не найден ключ header_key. Выберите корректный prod.keys.");
+        set_err(err, err_cap, "header_key not found in prod.keys. Please select a valid prod.keys file.");
         return -1;
     }
     return 0;
@@ -541,7 +541,7 @@ static int get_key_area_key(const keyset_t *ks, int rev, int ka_idx, uint8_t out
         return 0;
     }
     set_err(err, err_cap,
-            "В prod.keys отсутствуют ключи для ревизии 0x%02x (нужен master_key_%02x или key_area_key_application_%02x).",
+            "Missing keys in prod.keys for revision 0x%02x (master_key_%02x or key_area_key_application_%02x required).",
             rev, rev, rev);
     return -1;
 }
@@ -557,7 +557,7 @@ static int get_titlekek(const keyset_t *ks, int rev, uint8_t out[16], char *err,
         aes128_ecb_decrypt(&c, ks->titlekek_src, out);
         return 0;
     }
-    set_err(err, err_cap, "В prod.keys отсутствует titlekek_%02x / master_key_%02x.", rev, rev);
+    set_err(err, err_cap, "Missing titlekek_%02x / master_key_%02x in prod.keys.", rev, rev);
     return -1;
 }
 
@@ -610,34 +610,34 @@ static void sxmp_free(sxmp_table_t *t) {
 static int sxmp_load(const uint8_t *buf, size_t len, sxmp_table_t *out, char *err, size_t err_cap) {
     memset(out, 0, sizeof(*out));
     if (!buf || len < 16 || memcmp(buf, "SXMP", 4) != 0) {
-        set_err(err, err_cap, "Повреждён встроенный пакет патчей SXMP.");
+        set_err(err, err_cap, "Embedded SXMP patch bundle is corrupted.");
         return -1;
     }
     uint32_t ver = rd32(buf + 4), raw_sz = rd32(buf + 8), comp_sz = rd32(buf + 12);
     if (ver != 1 || 16u + (size_t)comp_sz > len || raw_sz == 0 || raw_sz > (64u << 20)) {
-        set_err(err, err_cap, "Некорректный заголовок пакета патчей SXMP (v%u).", ver);
+        set_err(err, err_cap, "Invalid SXMP patch bundle header (v%u).", ver);
         return -1;
     }
     out->raw_payload = malloc(raw_sz);
     if (!out->raw_payload) {
-        set_err(err, err_cap, "Не хватает памяти для распаковки патчей SXMP.");
+        set_err(err, err_cap, "Out of memory while decompressing SXMP patches.");
         return -1;
     }
     size_t dec = ZSTD_decompress(out->raw_payload, raw_sz, buf + 16, comp_sz);
     if (ZSTD_isError(dec) || dec != raw_sz) {
-        set_err(err, err_cap, "Ошибка zstd при распаковке патчей SXMP.");
+        set_err(err, err_cap, "Zstd decompression failed for SXMP patches.");
         sxmp_free(out);
         return -1;
     }
     const uint8_t *p = out->raw_payload, *end = p + raw_sz;
-    if ((size_t)(end - p) < 4) { sxmp_free(out); set_err(err, err_cap, "Усечённый SXMP."); return -1; }
+    if ((size_t)(end - p) < 4) { sxmp_free(out); set_err(err, err_cap, "Truncated SXMP."); return -1; }
     out->num_mods = rd32(p); p += 4;
-    if (out->num_mods == 0 || out->num_mods > 64) { sxmp_free(out); set_err(err, err_cap, "Некорректное число модулей SXMP."); return -1; }
+    if (out->num_mods == 0 || out->num_mods > 64) { sxmp_free(out); set_err(err, err_cap, "Invalid SXMP module count."); return -1; }
     out->mods = calloc(out->num_mods, sizeof(sxmp_mod_t));
-    if (!out->mods) { sxmp_free(out); set_err(err, err_cap, "Не хватает памяти для таблицы SXMP."); return -1; }
+    if (!out->mods) { sxmp_free(out); set_err(err, err_cap, "Out of memory for SXMP table."); return -1; }
 
     for (uint32_t i = 0; i < out->num_mods; i++) {
-        if ((size_t)(end - p) < 60) { sxmp_free(out); set_err(err, err_cap, "Усечённая запись SXMP."); return -1; }
+        if ((size_t)(end - p) < 60) { sxmp_free(out); set_err(err, err_cap, "Truncated SXMP record."); return -1; }
         sxmp_mod_t *m = &out->mods[i];
         memcpy(m->build_id, p, 16);
         memcpy(m->expected_sha256, p + 16, 32);
@@ -646,17 +646,17 @@ static int sxmp_load(const uint8_t *buf, size_t len, sxmp_table_t *out, char *er
         m->num_aux = rd32(p + 56);
         p += 60;
         if (m->num_runs > 1000000 || m->num_aux > 64) {
-            sxmp_free(out); set_err(err, err_cap, "Некорректные счётчики SXMP."); return -1;
+            sxmp_free(out); set_err(err, err_cap, "Invalid SXMP counts."); return -1;
         }
         m->runs = calloc(m->num_runs ? m->num_runs : 1, sizeof(sxmp_run_t));
         m->aux = calloc(m->num_aux ? m->num_aux : 1, sizeof(sxmp_aux_t));
-        if (!m->runs || !m->aux) { sxmp_free(out); set_err(err, err_cap, "Не хватает памяти для SXMP."); return -1; }
+        if (!m->runs || !m->aux) { sxmp_free(out); set_err(err, err_cap, "Out of memory for SXMP."); return -1; }
         for (uint32_t r = 0; r < m->num_runs; r++) {
-            if ((size_t)(end - p) < 8) { sxmp_free(out); set_err(err, err_cap, "Усечённый diff-блок SXMP."); return -1; }
+            if ((size_t)(end - p) < 8) { sxmp_free(out); set_err(err, err_cap, "Truncated SXMP diff run."); return -1; }
             uint32_t off = rd32(p), rlen = rd32(p + 4);
             p += 8;
             if ((size_t)(end - p) < rlen || off > m->out_size || rlen > m->out_size - off) {
-                sxmp_free(out); set_err(err, err_cap, "Выход за границы в diff-блоке SXMP."); return -1;
+                sxmp_free(out); set_err(err, err_cap, "Out-of-bounds SXMP diff run."); return -1;
             }
             m->runs[r].offset = off;
             m->runs[r].len = rlen;
@@ -664,12 +664,12 @@ static int sxmp_load(const uint8_t *buf, size_t len, sxmp_table_t *out, char *er
             p += rlen;
         }
         for (uint32_t a = 0; a < m->num_aux; a++) {
-            if ((size_t)(end - p) < 6) { sxmp_free(out); set_err(err, err_cap, "Усечённый aux-блок SXMP."); return -1; }
+            if ((size_t)(end - p) < 6) { sxmp_free(out); set_err(err, err_cap, "Truncated SXMP aux entry."); return -1; }
             uint16_t nlen = rd16(p);
             uint32_t dlen = rd32(p + 2);
             p += 6;
             if ((size_t)(end - p) < (size_t)nlen + dlen || nlen == 0 || nlen > 128) {
-                sxmp_free(out); set_err(err, err_cap, "Некорректный aux-блок SXMP."); return -1;
+                sxmp_free(out); set_err(err, err_cap, "Invalid SXMP aux entry."); return -1;
             }
             m->aux[a].name = (const char *)p;
             m->aux[a].name_len = nlen;
@@ -698,7 +698,7 @@ static int apply_nso_sxmp_and_write(
     char *err,
     size_t err_cap) {
     if (nso_len < 0x100 || memcmp(nso, "NSO0", 4) != 0) {
-        set_err(err, err_cap, "Модуль ExeFS '%s' не является NSO0.", mod_name);
+        set_err(err, err_cap, "ExeFS module '%s' is not an NSO0.", mod_name);
         return -1;
     }
     uint32_t flags = rd32(nso + 0x0c);
@@ -713,32 +713,32 @@ static int apply_nso_sxmp_and_write(
     const sxmp_mod_t *m = sxmp_find(sxmp, build_id);
     if (!m) {
         set_err(err, err_cap,
-                "Версия игры в NSP не поддерживается (нужна базовая v0 / 1.00 Sonic X Shadow Generations; модуль %s).",
+                "Unsupported game version in NSP (base v0 / 1.00 Sonic X Shadow Generations required; module %s).",
                 mod_name);
         return -1;
     }
     uint8_t *img = calloc(1, m->out_size);
     if (!img) {
-        set_err(err, err_cap, "Не хватает RAM (%" PRIu32 " Б) для патчинга модуля %s.", m->out_size, mod_name);
+        set_err(err, err_cap, "Out of RAM (%" PRIu32 " B) while patching module %s.", m->out_size, mod_name);
         return -1;
     }
     for (int i = 0; i < 3; i++) {
         if ((size_t)file_off[i] + comp_sz[i] > nso_len ||
             (size_t)mem_off[i] + dec_sz[i] > m->out_size) {
             free(img);
-            set_err(err, err_cap, "Некорректные сегменты NSO0 в модуле %s.", mod_name);
+            set_err(err, err_cap, "Invalid NSO0 segments in module %s.", mod_name);
             return -1;
         }
         if ((flags >> i) & 1u) {
             if (lz4_block_decompress(nso + file_off[i], comp_sz[i], img + mem_off[i], dec_sz[i]) != 0) {
                 free(img);
-                set_err(err, err_cap, "Ошибка распаковки LZ4 сегмента %d модуля %s.", i, mod_name);
+                set_err(err, err_cap, "LZ4 decompression error in segment %d of module %s.", i, mod_name);
                 return -1;
             }
         } else {
             if (comp_sz[i] != dec_sz[i]) {
                 free(img);
-                set_err(err, err_cap, "Несовпадение размера сегмента %d модуля %s.", i, mod_name);
+                set_err(err, err_cap, "Segment %d size mismatch in module %s.", i, mod_name);
                 return -1;
             }
             memcpy(img + mem_off[i], nso + file_off[i], dec_sz[i]);
@@ -751,7 +751,7 @@ static int apply_nso_sxmp_and_write(
     CC_SHA256(img, (CC_LONG)m->out_size, sha);
     if (memcmp(sha, m->expected_sha256, 32) != 0) {
         free(img);
-        set_err(err, err_cap, "Контрольная сумма модуля %s не совпала после патчинга. Возможно, файл NSP повреждён.", mod_name);
+        set_err(err, err_cap, "Checksum mismatch for module %s after patching. The NSP file may be corrupted.", mod_name);
         return -1;
     }
     char path[1024];
@@ -823,7 +823,7 @@ static int nca_read_raw_ctr(
     char *err,
     size_t err_cap) {
     if (pread_all(nsp_fd, dst, len, nca_file_off + nca_rel_off) != 0) {
-        set_err(err, err_cap, "Ошибка чтения NSP по смещению %" PRIu64 ": %s", nca_file_off + nca_rel_off, strerror(errno));
+        set_err(err, err_cap, "Failed to read NSP at offset %" PRIu64 ": %s", nca_file_off + nca_rel_off, strerror(errno));
         return -1;
     }
     if (encrypted) ctr_xor(aes_ctr, ctr_hi, nca_rel_off, dst, len);
@@ -849,12 +849,12 @@ static int romfs_src_init(
     s->cache_idx = UINT32_MAX;
 
     if (memcmp(fs_hdr + 0x08, "IVFC", 4) != 0) {
-        set_err(err, err_cap, "В секции 1 NCA отсутствует заголовок IVFC.");
+        set_err(err, err_cap, "Missing IVFC header in NCA section 1.");
         return -1;
     }
     uint32_t num_levels = rd32(fs_hdr + 0x14);
     if (num_levels < 6) {
-        set_err(err, err_cap, "Некорректное число уровней IVFC (%u).", num_levels);
+        set_err(err, err_cap, "Invalid IVFC level count (%u).", num_levels);
         return -1;
     }
     uint64_t l5_off = rd64(fs_hdr + 0x18 + 5 * 24);
@@ -866,7 +866,7 @@ static int romfs_src_init(
     uint64_t bkt_sz  = rd64(fs_hdr + 0x180);
     if (bkt_sz > 0 && memcmp(fs_hdr + 0x188, "BKTR", 4) == 0) {
         uint8_t *hdr_node = malloc(BKTR_NODE_SZ);
-        if (!hdr_node) { set_err(err, err_cap, "Не хватает памяти для заголовка BKTR."); return -1; }
+        if (!hdr_node) { set_err(err, err_cap, "Out of memory for BKTR header."); return -1; }
         if (nca_read_raw_ctr(nsp_fd, nca_file_off, encrypted, &s->aes_ctr, s->ctr_hi,
                              s->data_base + bkt_off, hdr_node, BKTR_NODE_SZ, err, err_cap) != 0) {
             free(hdr_node);
@@ -877,12 +877,12 @@ static int romfs_src_init(
         free(hdr_node);
 
         if (node_cnt == 0 || node_cnt > 2046 || (uint64_t)(node_cnt + 1) * BKTR_NODE_SZ > bkt_sz) {
-            set_err(err, err_cap, "Неподдерживаемая таблица сжатия BKTR (node_cnt=%u).", node_cnt);
+            set_err(err, err_cap, "Unsupported BKTR compression table (node_cnt=%u).", node_cnt);
             return -1;
         }
         size_t nodes_bytes = (size_t)node_cnt * BKTR_NODE_SZ;
         uint8_t *nodes_buf = malloc(nodes_bytes);
-        if (!nodes_buf) { set_err(err, err_cap, "Не хватает памяти для таблицы BKTR."); return -1; }
+        if (!nodes_buf) { set_err(err, err_cap, "Out of memory for BKTR table."); return -1; }
         if (nca_read_raw_ctr(nsp_fd, nca_file_off, encrypted, &s->aes_ctr, s->ctr_hi,
                              s->data_base + bkt_off + BKTR_NODE_SZ, nodes_buf, nodes_bytes, err, err_cap) != 0) {
             free(nodes_buf);
@@ -892,7 +892,7 @@ static int romfs_src_init(
         s->entries = malloc((size_t)(max_entries + 1) * sizeof(bktr_entry_t));
         if (!s->entries) {
             free(nodes_buf);
-            set_err(err, err_cap, "Не хватает памяти для записей BKTR.");
+            set_err(err, err_cap, "Out of memory for BKTR entries.");
             return -1;
         }
         uint32_t total = 0;
@@ -902,7 +902,7 @@ static int romfs_src_init(
             if (ecnt > (BKTR_NODE_SZ - 16) / 24) {
                 free(nodes_buf);
                 romfs_src_free(s);
-                set_err(err, err_cap, "Повреждённый узел BKTR %u (cnt=%u).", ni, ecnt);
+                set_err(err, err_cap, "Corrupted BKTR node %u (cnt=%u).", ni, ecnt);
                 return -1;
             }
             for (uint32_t j = 0; j < ecnt; j++) {
@@ -942,7 +942,7 @@ static int romfs_read(romfs_src_t *s, uint64_t virt_off, uint8_t *dst, size_t le
     }
     uint64_t end_limit = s->entries[s->num_entries].virt_off;
     if (virt_off + len > end_limit) {
-        set_err(err, err_cap, "Чтение за пределами сжатого RomFS (%" PRIu64 " + %zu > %" PRIu64 ").",
+        set_err(err, err_cap, "Read past end of compressed RomFS (%" PRIu64 " + %zu > %" PRIu64 ").",
                 virt_off, len, end_limit);
         return -1;
     }
@@ -953,7 +953,7 @@ static int romfs_read(romfs_src_t *s, uint64_t virt_off, uint8_t *dst, size_t le
         const bktr_entry_t *e = &s->entries[idx];
         uint64_t next_virt = s->entries[idx + 1].virt_off;
         if (cur < e->virt_off || cur >= next_virt) {
-            set_err(err, err_cap, "Ошибка индекса BKTR на смещении %" PRIu64 ".", cur);
+            set_err(err, err_cap, "BKTR index error at offset %" PRIu64 ".", cur);
             return -1;
         }
         uint64_t block_virt_len = next_virt - e->virt_off;
@@ -971,18 +971,18 @@ static int romfs_read(romfs_src_t *s, uint64_t virt_off, uint8_t *dst, size_t le
         } else if (e->comp_type == 3) {
             if (s->cache_idx != idx) {
                 if (block_virt_len > (16u << 20) || e->phys_size > (16u << 20)) {
-                    set_err(err, err_cap, "Аномальный блок LZ4 в BKTR.");
+                    set_err(err, err_cap, "Invalid LZ4 block size in BKTR.");
                     return -1;
                 }
                 if (block_virt_len > s->cache_cap) {
                     size_t ncap = (size_t)block_virt_len;
                     uint8_t *nb = realloc(s->cache_buf, ncap);
-                    if (!nb) { set_err(err, err_cap, "Не хватает памяти для LZ4-кэша RomFS."); return -1; }
+                    if (!nb) { set_err(err, err_cap, "Out of memory for RomFS LZ4 cache."); return -1; }
                     s->cache_buf = nb;
                     s->cache_cap = ncap;
                 }
                 uint8_t *cbuf = malloc(e->phys_size ? e->phys_size : 1);
-                if (!cbuf) { set_err(err, err_cap, "Не хватает памяти для сжатого блока LZ4."); return -1; }
+                if (!cbuf) { set_err(err, err_cap, "Out of memory for compressed LZ4 block."); return -1; }
                 int rc = nca_read_raw_ctr(s->nsp_fd, s->nca_file_off, s->encrypted, &s->aes_ctr, s->ctr_hi,
                                           s->data_base + e->phys_off, cbuf, e->phys_size, err, err_cap);
                 if (rc != 0) { free(cbuf); return -1; }
@@ -990,7 +990,7 @@ static int romfs_read(romfs_src_t *s, uint64_t virt_off, uint8_t *dst, size_t le
                 free(cbuf);
                 if (rc != 0) {
                     s->cache_idx = UINT32_MAX;
-                    set_err(err, err_cap, "Ошибка распаковки LZ4 блока RomFS (idx=%u). Вероятно, неверные ключи или битый NSP.", idx);
+                    set_err(err, err_cap, "RomFS LZ4 block decompression error (idx=%u). Invalid keys or corrupted NSP.", idx);
                     return -1;
                 }
                 s->cache_len = (size_t)block_virt_len;
@@ -998,7 +998,7 @@ static int romfs_read(romfs_src_t *s, uint64_t virt_off, uint8_t *dst, size_t le
             }
             memcpy(dst + done, s->cache_buf + in_block, take);
         } else {
-            set_err(err, err_cap, "Неизвестный тип сжатия BKTR: %u.", e->comp_type);
+            set_err(err, err_cap, "Unknown BKTR compression type: %u.", e->comp_type);
             return -1;
         }
         done += take;
@@ -1045,14 +1045,14 @@ static int extract_romfs_tree(
     uint64_t data_off     = rd64(rhdr + 0x48);
 
     if (hdr_sz < 80 || dir_meta_sz < 0x18 || dir_meta_sz > (64u << 20) || file_meta_sz > (64u << 20)) {
-        set_err(err, err_cap, "Повреждённый заголовок RomFS (ошибка ключей или файла NSP).");
+        set_err(err, err_cap, "Corrupted RomFS header (invalid keys or NSP file).");
         return -1;
     }
     uint8_t *dir_meta = malloc((size_t)dir_meta_sz);
     uint8_t *file_meta = file_meta_sz ? malloc((size_t)file_meta_sz) : NULL;
     if (!dir_meta || (file_meta_sz && !file_meta)) {
         free(dir_meta); free(file_meta);
-        set_err(err, err_cap, "Не хватает памяти для метаданных RomFS.");
+        set_err(err, err_cap, "Out of memory for RomFS metadata.");
         return -1;
     }
     if (romfs_read(src, dir_meta_off, dir_meta, (size_t)dir_meta_sz, err, err_cap) != 0 ||
@@ -1069,7 +1069,7 @@ static int extract_romfs_tree(
     uint8_t *io_buf = malloc(IO_CHUNK_SZ);
     if (!st || !io_buf) {
         free(st); free(io_buf); free(dir_meta); free(file_meta);
-        set_err(err, err_cap, "Не хватает памяти для распаковки RomFS.");
+        set_err(err, err_cap, "Out of memory while unpacking RomFS.");
         return -1;
     }
 
@@ -1082,7 +1082,7 @@ static int extract_romfs_tree(
         size_t base_len = 0;
         if (pass == 1 && !verify_only) {
             if (mkdir_p(romfs_dir) != 0) {
-                set_err(err, err_cap, "Не удалось создать папку %s: %s", romfs_dir, strerror(errno));
+                set_err(err, err_cap, "Failed to create directory %s: %s", romfs_dir, strerror(errno));
                 rc = -1;
                 break;
             }
@@ -1101,12 +1101,12 @@ static int extract_romfs_tree(
         while (st_len > 0 && rc == 0) {
             dir_stack_item_t cur = st[--st_len];
             if (++visited_dirs > 200000u) {
-                set_err(err, err_cap, "Зацикленное дерево каталогов RomFS.");
+                set_err(err, err_cap, "Cyclic RomFS directory tree.");
                 rc = -1;
                 break;
             }
             if ((uint64_t)cur.dir_off + 0x18 > dir_meta_sz) {
-                set_err(err, err_cap, "Смещение каталога вне таблицы RomFS.");
+                set_err(err, err_cap, "RomFS directory offset out of bounds.");
                 rc = -1;
                 break;
             }
@@ -1115,7 +1115,7 @@ static int extract_romfs_tree(
             uint32_t child_file = rd32(d + 0x0c);
             uint32_t name_len   = rd32(d + 0x14);
             if ((uint64_t)cur.dir_off + 0x18 + name_len > dir_meta_sz) {
-                set_err(err, err_cap, "Имя каталога вне таблицы RomFS.");
+                set_err(err, err_cap, "RomFS directory name out of bounds.");
                 rc = -1;
                 break;
             }
@@ -1124,13 +1124,13 @@ static int extract_romfs_tree(
             if (cur.dir_off != 0) {
                 const char *dname = (const char *)(d + 0x18);
                 if (!valid_entry_name(dname, name_len)) {
-                    set_err(err, err_cap, "Недопустимое имя каталога RomFS.");
+                    set_err(err, err_cap, "Invalid RomFS directory name.");
                     rc = -1;
                     break;
                 }
                 if (this_rel_len + 1 + name_len + 1 >= sizeof(rel_buf) ||
                     (!verify_only && base_len + 1 + this_rel_len + 1 + name_len + 1 >= sizeof(path_buf))) {
-                    set_err(err, err_cap, "Слишком длинный путь в RomFS.");
+                    set_err(err, err_cap, "RomFS path too long.");
                     rc = -1;
                     break;
                 }
@@ -1142,7 +1142,7 @@ static int extract_romfs_tree(
                 if (pass == 1 && !verify_only) {
                     snprintf(path_buf + base_len, sizeof(path_buf) - base_len, "/%s", rel_buf);
                     if (mkdir(path_buf, 0775) != 0 && errno != EEXIST) {
-                        set_err(err, err_cap, "Не удалось создать каталог %s: %s", path_buf, strerror(errno));
+                        set_err(err, err_cap, "Failed to create directory %s: %s", path_buf, strerror(errno));
                         rc = -1;
                         break;
                     }
@@ -1158,7 +1158,7 @@ static int extract_romfs_tree(
                 if (st_len == st_cap) {
                     st_cap *= 2;
                     dir_stack_item_t *ns = realloc(st, st_cap * sizeof(dir_stack_item_t));
-                    if (!ns) { set_err(err, err_cap, "Не хватает памяти для стека каталогов."); rc = -1; break; }
+                    if (!ns) { set_err(err, err_cap, "Out of memory for directory stack."); rc = -1; break; }
                     st = ns;
                 }
                 st[st_len++] = (dir_stack_item_t){sib_dir, parent_rel_len};
@@ -1167,7 +1167,7 @@ static int extract_romfs_tree(
                 if (st_len == st_cap) {
                     st_cap *= 2;
                     dir_stack_item_t *ns = realloc(st, st_cap * sizeof(dir_stack_item_t));
-                    if (!ns) { set_err(err, err_cap, "Не хватает памяти для стека каталогов."); rc = -1; break; }
+                    if (!ns) { set_err(err, err_cap, "Out of memory for directory stack."); rc = -1; break; }
                     st = ns;
                 }
                 st[st_len++] = (dir_stack_item_t){child_dir, this_rel_len};
@@ -1178,7 +1178,7 @@ static int extract_romfs_tree(
             uint32_t guard = 0;
             while (foff != UINT32_MAX && rc == 0) {
                 if (++guard > 200000u || (uint64_t)foff + 0x20 > file_meta_sz) {
-                    set_err(err, err_cap, "Повреждённая таблица файлов RomFS.");
+                    set_err(err, err_cap, "Corrupted RomFS file table.");
                     rc = -1;
                     break;
                 }
@@ -1188,13 +1188,13 @@ static int extract_romfs_tree(
                 uint64_t fdata_sz  = rd64(fe + 0x10);
                 uint32_t fname_len = rd32(fe + 0x1c);
                 if ((uint64_t)foff + 0x20 + fname_len > file_meta_sz) {
-                    set_err(err, err_cap, "Имя файла вне таблицы RomFS.");
+                    set_err(err, err_cap, "RomFS file name out of bounds.");
                     rc = -1;
                     break;
                 }
                 const char *fname = (const char *)(fe + 0x20);
                 if (!valid_entry_name(fname, fname_len)) {
-                    set_err(err, err_cap, "Недопустимое имя файла в RomFS.");
+                    set_err(err, err_cap, "Invalid RomFS file name.");
                     rc = -1;
                     break;
                 }
@@ -1214,7 +1214,7 @@ static int extract_romfs_tree(
                         snprintf(fpath, sizeof(fpath), "%s/%s", romfs_dir, full_rel);
                         out_fd = open(fpath, O_WRONLY | O_CREAT | O_TRUNC, 0664);
                         if (out_fd < 0) {
-                            set_err(err, err_cap, "Не удалось создать файл %s: %s", fpath, strerror(errno));
+                            set_err(err, err_cap, "Failed to create file %s: %s", fpath, strerror(errno));
                             rc = -1;
                             break;
                         }
@@ -1232,7 +1232,7 @@ static int extract_romfs_tree(
                             break;
                         }
                         if (!verify_only && write_all(out_fd, io_buf, chunk) != 0) {
-                            set_err(err, err_cap, "Ошибка записи файла RomFS %s: %s (возможно, закончилось место)",
+                            set_err(err, err_cap, "Failed to write RomFS file %s: %s (disk may be full)",
                                     full_rel, strerror(errno));
                             rc = -1;
                             break;
@@ -1315,7 +1315,7 @@ static int decrypt_nca_ctr_key(
             if (memcmp(tiks[i].rights_id, hdr + 0x230, 16) == 0) { found = &tiks[i]; break; }
         }
         if (!found) {
-            set_err(err, err_cap, "В NSP отсутствует common ticket (.tik) для расшифровки NCA.");
+            set_err(err, err_cap, "Missing common ticket (.tik) in NSP to decrypt NCA.");
             return -1;
         }
         uint8_t tkek[16];
@@ -1343,7 +1343,7 @@ static int extract_program_exefs(
     char *err,
     size_t err_cap) {
     if (mkdir_p(mods_dir) != 0) {
-        set_err(err, err_cap, "Не удалось создать папку %s: %s", mods_dir, strerror(errno));
+        set_err(err, err_cap, "Failed to create directory %s: %s", mods_dir, strerror(errno));
         return -1;
     }
     const uint8_t *fs0 = prog->hdr + 0x400;
@@ -1351,7 +1351,7 @@ static int extract_program_exefs(
     uint64_t sec_off = (uint64_t)sb * SECTOR_SIZE;
     uint8_t enc_type = fs0[0x04];
     if (enc_type != 1 && enc_type != 3) {
-        set_err(err, err_cap, "Неподдерживаемое шифрование секции ExeFS (%u).", enc_type);
+        set_err(err, err_cap, "Unsupported ExeFS section encryption (%u).", enc_type);
         return -1;
     }
     int encrypted = (enc_type == 3);
@@ -1361,12 +1361,12 @@ static int extract_program_exefs(
     uint64_t pfs0_off = rd64(fs0 + 0x40);
     uint64_t pfs0_sz  = rd64(fs0 + 0x48);
     if (pfs0_sz < 16 || pfs0_sz > (256u << 20)) {
-        set_err(err, err_cap, "Некорректный размер ExeFS (%" PRIu64 " Б).", pfs0_sz);
+        set_err(err, err_cap, "Invalid ExeFS size (%" PRIu64 " B).", pfs0_sz);
         return -1;
     }
     uint8_t *exefs = malloc((size_t)pfs0_sz);
     if (!exefs) {
-        set_err(err, err_cap, "Не хватает памяти для ExeFS (%" PRIu64 " Б).", pfs0_sz);
+        set_err(err, err_cap, "Out of memory for ExeFS (%" PRIu64 " B).", pfs0_sz);
         return -1;
     }
     if (nca_read_raw_ctr(nsp_fd, prog->file_off, encrypted, &prog->ctr_ctx, ctr_hi,
@@ -1376,14 +1376,14 @@ static int extract_program_exefs(
     }
     if (memcmp(exefs, "PFS0", 4) != 0) {
         free(exefs);
-        set_err(err, err_cap, "Не удалось расшифровать ExeFS (несовпадение магии PFS0). Проверьте prod.keys и целостность NSP.");
+        set_err(err, err_cap, "Failed to decrypt ExeFS (PFS0 magic mismatch). Check prod.keys and NSP integrity.");
         return -1;
     }
     uint32_t n = rd32(exefs + 4), st_sz = rd32(exefs + 8);
     uint64_t base = 16ull + (uint64_t)n * 24ull + st_sz;
     if (n == 0 || n > 64 || base > pfs0_sz) {
         free(exefs);
-        set_err(err, err_cap, "Повреждённый заголовок PFS0 ExeFS.");
+        set_err(err, err_cap, "Corrupted ExeFS PFS0 header.");
         return -1;
     }
     const char *st = (const char *)(exefs + 16 + n * 24);
@@ -1409,7 +1409,7 @@ static int extract_program_exefs(
         }
         if (!found) {
             free(exefs);
-            set_err(err, err_cap, "В ExeFS отсутствует модуль '%s'.", mods[mi]);
+            set_err(err, err_cap, "Missing module '%s' in ExeFS.", mods[mi]);
             return -1;
         }
     }
@@ -1431,12 +1431,12 @@ static int extract_program_romfs(
     uint32_t sb = rd32(prog->hdr + 0x250);
     uint32_t eb = rd32(prog->hdr + 0x254);
     if (eb <= sb) {
-        set_err(err, err_cap, "Секция RomFS (sec1) отсутствует в NCA.");
+        set_err(err, err_cap, "Missing RomFS section (sec1) in NCA.");
         return -1;
     }
     uint8_t enc_type = fs1[0x04];
     if (enc_type != 1 && enc_type != 3) {
-        set_err(err, err_cap, "Неподдерживаемое шифрование секции RomFS (%u).", enc_type);
+        set_err(err, err_cap, "Unsupported RomFS section encryption (%u).", enc_type);
         return -1;
     }
     romfs_src_t src;
@@ -1463,7 +1463,7 @@ int dm_nsp_extract_ex(
     size_t err_cap) {
     if (err_buf && err_cap) err_buf[0] = '\0';
     if (nsp_fd < 0 || !keys_buf || !keys_len || !out_dir || !*out_dir) {
-        set_err(err_buf, err_cap, "Некорректные аргументы распаковки.");
+        set_err(err_buf, err_cap, "Invalid extraction arguments.");
         return -1;
     }
 
@@ -1476,26 +1476,26 @@ int dm_nsp_extract_ex(
     uint8_t pfs_peek[16];
     if (pread_all(nsp_fd, pfs_peek, 16, 0) != 0 || memcmp(pfs_peek, "PFS0", 4) != 0) {
         sxmp_free(&sxmp);
-        set_err(err_buf, err_cap, "Выбранный файл не является NSP-контейнером (нет заголовка PFS0).");
+        set_err(err_buf, err_cap, "Selected file is not an NSP container (missing PFS0 header).");
         return -1;
     }
     uint32_t n_ents = rd32(pfs_peek + 4), st_sz = rd32(pfs_peek + 8);
     if (n_ents == 0 || n_ents > 1024 || st_sz > (1u << 20)) {
         sxmp_free(&sxmp);
-        set_err(err_buf, err_cap, "Повреждённая таблица NSP (PFS0).");
+        set_err(err_buf, err_cap, "Corrupted NSP table (PFS0).");
         return -1;
     }
     size_t tbl_sz = (size_t)n_ents * 24u + st_sz;
     uint8_t *tbl = malloc(tbl_sz);
     if (!tbl) {
         sxmp_free(&sxmp);
-        set_err(err_buf, err_cap, "Не хватает памяти для заголовка NSP.");
+        set_err(err_buf, err_cap, "Out of memory for NSP header.");
         return -1;
     }
     if (pread_all(nsp_fd, tbl, tbl_sz, 16) != 0) {
         free(tbl);
         sxmp_free(&sxmp);
-        set_err(err_buf, err_cap, "Не удалось прочитать оглавление NSP.");
+        set_err(err_buf, err_cap, "Failed to read NSP entry table.");
         return -1;
     }
     uint64_t pfs_data_base = 16ull + tbl_sz;
@@ -1506,7 +1506,7 @@ int dm_nsp_extract_ex(
     if (!tiks) {
         free(tbl);
         sxmp_free(&sxmp);
-        set_err(err_buf, err_cap, "Не хватает памяти для списка тикетов.");
+        set_err(err_buf, err_cap, "Out of memory for ticket list.");
         return -1;
     }
     for (uint32_t i = 0; i < n_ents; i++) {
@@ -1577,16 +1577,16 @@ int dm_nsp_extract_ex(
     if (!saw_any_nca3) {
         free(tiks);
         sxmp_free(&sxmp);
-        set_err(err_buf, err_cap, "Не удалось расшифровать заголовки NCA в NSP. Проверьте header_key в prod.keys.");
+        set_err(err_buf, err_cap, "Failed to decrypt NCA headers in NSP. Check header_key in prod.keys.");
         return -1;
     }
     if (!progs[0].found || !progs[1].found) {
         free(tiks);
         sxmp_free(&sxmp);
         set_err(err_buf, err_cap,
-                "В NSP не найдены оба Program NCA для Sonic X Shadow Generations (%s%s%s).",
+                "Missing Sonic X Shadow Generations Program NCA(s) in NSP (%s%s%s).",
                 progs[0].found ? "" : "Shadow 01005ea01c0fc000",
-                (!progs[0].found && !progs[1].found) ? " и " : "",
+                (!progs[0].found && !progs[1].found) ? " and " : "",
                 progs[1].found ? "" : "Sonic 01005ea01c0fc001");
         return -1;
     }
@@ -1602,7 +1602,7 @@ int dm_nsp_extract_ex(
 
     // Phase 1: ExeFS + SXMP patching for both games FIRST (fail-fast in <1s on key/version mismatch)
     if (cbs && cbs->progress_cb) {
-        cbs->progress_cb(cbs->progress_ctx, "Патчинг ExeFS (Shadow + Sonic)...", 0, 1, 0, 6);
+        cbs->progress_cb(cbs->progress_ctx, "Patching ExeFS (Shadow + Sonic)...", 0, 1, 0, 6);
     }
     char pdir[1024];
     snprintf(pdir, sizeof(pdir), "%s/mods", out_dir);

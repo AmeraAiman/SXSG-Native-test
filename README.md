@@ -1,35 +1,39 @@
-# Sonic X Shadow Generations — Android Port
+# SXSG-Native — Sonic X Shadow Generations for Android
 
 Native arm64 Android port of **Sonic X Shadow Generations** (`01005EA01C0FC000`, package `org.nx2a.t01005ea01c0fc000`).  
-The game's Nintendo Switch arm64 binaries execute natively on Android via a custom Horizon HLE runtime and NVN-to-Vulkan replay backend built on top of [nx2android](https://github.com/shirai91/nx2android) and [nxnative](https://github.com/seedds/nxnative).
+The game's Nintendo Switch arm64 binaries run natively on Android via a custom Horizon OS HLE runtime and NVN-to-Vulkan replay backend built on top of [nx2android](https://github.com/shirai91/nx2android) and [nxnative](https://github.com/seedds/nxnative).
 
-> **Bring your own legally dumped game files and `prod.keys`.**  
-> This repository contains **zero** copyrighted game assets, ROMs/NSPs/XCIs/NCAs, encryption keys, pre-compiled game shaders (`shaders.dmsv`), or APKs.
+> **Bring your own legally dumped v0 (`1.00`) `.nsp` and `prod.keys`.**  
+> This repository contains **zero** copyrighted game assets, ROMs/NSPs/XCIs/NCAs, encryption keys, shaders (`shaders.dmsv`), or APKs.
 
 ---
 
-## Features
+## Key Features (`opt1`–`opt55` / `versionCode=60`)
 
-- **Dual-Program Launcher in One APK**  
-  Supports switching and launching both titles inside the package via `ProgramActivity`:
-  - **Shadow Generations** (Program 0, `.` data root)
-  - **Sonic Generations** (Program 1, `program1/` data root)
-- **1080p & 30 / 60 / 120 FPS Modes**  
-  Custom runtime binary patches in `nxnative/dm/host/loader.c` alongside thermal/CPU optimizations:
-  - **Shadow Generations:** 1080p internal render targets, `1024 MiB` `Rsdx-Default Allocator nvn` GPU pool (`+0x6071f4`), frame-pacing patches, and busy-spin elimination (`0x12e40d0`) across 30/60/120 FPS modes.
-  - **Sonic Generations (120 FPS Gameplay & Camera Parity):**
-    - White Space hub movement fix (`CPathController::StepAlongPath`) without large-coordinate infinite loops.
-    - 3D camera spring & damping scaling (`CPlayer3DNormalCamera::Update`, `CPlayer3DForwardCamera::Update`).
-    - Physics & jump parity at 120 FPS (`hkpCharacterProxy::checkSupport` trampoline `T1` + `CheckGround` `0x01b9912c`).
-    - Synchronized ground & air turn/brake thresholds (`UpdateYaw`, `BrakeHelper`, and all 7 `CheckBrake` / `CheckAirBrake` callers) plus mid-air `CCorrectOnAir::Update` drift decay fix.
-    - Energy-efficient short timer sleep (`0x007e4a7c`) and calibrated 120 FPS frame step (`T0`).
-- **Low-Latency Vulkan Presentation & Renderer Improvements**  
-  - Configurable `DM_VK_PRESENT_MODE=mailbox` (with automatic `FIFO` fallback for GPUs/drivers that require it) and `DM_VK_MAX_INFLIGHT=2`, `DM_VK_SWAP_IMAGES=3`, `DM_VK_PQ_MAX=1`.
-  - Vulkan/NVN descriptor, XFB, pipeline cache, texture compression/aliasing, and shader translator enhancements.
-- **GPU Driver Support**  
-  - Adreno GPUs: supports packing Mesa Turnip (`libvulkan_freedreno.so`) via `libadrenotools` while retaining fallback and Mali compatibility.
-- **Custom On-Screen Gamepad**  
-  - Dedicated Classic and Standard themes/layouts for both Sonic and Shadow on phones and tablets (`nxnative/dm/android/themes/sxsg/`, `themes.tsv`, `overlay_layout.h`, `overlay_theme.c`).
+- **Self-Contained First-Run Setup Launcher (`SXSG-Native.apk`)**
+  - On first launch, `LauncherActivity` lets you pick your `.nsp` dump and `prod.keys`, unpacks and decrypts both Program NCAs directly on the device (`AES-128-XTS`, ARMv8 Crypto `AES-128-CTR`, IVFC, BKTR-LZ4), reconstructs the patched ExeFS binaries via compact `SXMP` binary diffs, installs shaders (`shaders/shadow.dmsv`, `shaders/sonic.dmsv`), and boots straight into the game.
+- **Bidirectional Sonic <-> Shadow Switching in One App**
+  - Full dual-program support across **Shadow Generations** (`Program 0`, data root `.`) and **Sonic Generations** (`Program 1`, `program1/`) via `ProgramActivity` (`:program1`), `nn::oe::ExecuteProgram`, launch parameter forwarding, and `nn::account::PopOpenUsers`.
+- **1080p Internal Rendering & 30 / 60 / 120 FPS Support**
+  - **Shadow Generations:** 1080p render targets, `1024 MiB` `Rsdx-Default Allocator nvn` GPU pool (`+0x6071f4`), busy-spin elimination (`0x12e40d0`), and stable frame pacing.
+  - **Sonic Generations (120 FPS Gameplay & Camera Parity):** White Space hub movement fix (`CPathController::StepAlongPath`), 3D camera spring & damping scaling (`CPlayer3DNormalCamera::Update`, `CPlayer3DForwardCamera::Update`), jump/support parity (`hkpCharacterProxy::checkSupport` trampoline `T1` + `CheckGround`), synchronized ground & air turn/brake thresholds (`UpdateYaw`, `BrakeHelper`, 7× `CheckBrake`/`CheckAirBrake` callers), air drift decay calibration (`CCorrectOnAir::Update`), and energy-efficient timer sleep (`0x007e4a7c`).
+- **Live Graphics Presets (`Low` / `Medium` / `High`) in the Pause Overlay**
+  - Patches `main` live for **Shadow Generations** (`71` verified AArch64 words across `Bloom`, `CachedShadowMapRenderJob`, `ShadowMapRenderJob`, `SSAO`, `SSR`, `PlanarReflection`, `CloudShadow`, `OcclusionCapsule`, `DeferredDecal`, `Godray`, `Fog`, `LightScattering`, `DOF2`, `RadialBlur`, `LocalLight`) and **Sonic Generations** (`4` words + Vulkan mipmap bias).
+  - Default `High` runs at full 1080p with 2-cascade cached shadows (`1024×1024×2`) and `VolumetricShadow` disabled for lower GPU load and heat.
+- **MRT-Only Fragment FP16 & HDR Accuracy (`DM_VK_FP16=2`, `PCACHE_ABI=12`)**
+  - Applies `RelaxedPrecision` (FP16) selectively to multi-render-target G-buffer shaders (`>= 3` color outputs, restoring ring/laser/emissive object lighting) while keeping single-target HDR shaders (`Bloom`, `Tonemap`, `Combine`, HDR explosion VFX — including the Space Colony ARK Act 1 cannon event) in pure FP32.
+  - Preserves static SSBO descriptors (`DM_VK_DYN_SSBO=0`) and `!im->novl` RenderGraph aliasing safety alongside `DM_SXS_FAST_SSSS=1` direct diffuse-combine compute optimization.
+- **Low-Latency Audio, Display, Upscaling & Thermal Tuning**
+  - Bundled Mesa Turnip (`libvulkan_freedreno.so`) via `libadrenotools` plus Mali/Adreno compatibility, single `clock_nanosleep` timer sleep, 60 Hz display lock, low-latency 5 ms AAudio, off-Prime guest & helper thread affinity (`DM_PIN_GUEST=perf`), AMD FidelityFX **FSR 1.0** (`Off` / `Low` / `High` with EASU/RCAS and warm fallback), compact pause overlay menu, and custom Sonic & Shadow (Classic / Standard) touch layouts.
+
+---
+
+## Quick Start (`SXSG-Native.apk`)
+
+1. Download **`SXSG-Native.apk`** from [GitHub Releases](../../releases) and install it on an arm64 Android device (Android 10+, Adreno with bundled Turnip or Mali Vulkan 1.1+).
+2. Prepare a legally dumped **v0 (`1.00`) Sonic X Shadow Generations** `.nsp` and your `prod.keys` (~12+ GiB free internal storage required for extraction).
+3. Launch **Sonic X Shadow Generations** — on first run, select your `.nsp` and `prod.keys`, then tap **Unpack**.
+4. Once unpacking completes, the game launches automatically (subsequent launches skip setup and boot directly into the game).
 
 ---
 
@@ -40,19 +44,6 @@ The game's Nintendo Switch arm64 binaries execute natively on Android via a cust
 | **Shadow Generations** (Program 0) | v0 (`1.00`) | `main`: `29245e5bfa9bc355b168da16e9346b2a`<br>`subsdk0`: `2f9e7f4ec017bb00e214af7c2fd70f4b` |
 | **Sonic Generations** (Program 1) | v0 (`1.00`) | `main`: `cf18321e388fe490cdf35e548c70716f` |
 | **Nintendo SDK** | — | `sdk`: `311deab1f062b504f3d646a49ddcd4e8` |
-
----
-
-## Status & Roadmap
-
-- **Stages 1–8 (`opt1`–`opt23`) — Complete:**  
-  Dual-program launch, SXSG gamepad themes, 1080p Shadow render targets, Turnip/Mali Vulkan fixes, Sonic 120 FPS physics/camera/hub/air-control patches, and low-latency Vulkan mailbox/inflight presentation.
-- **Stage 9 (`opt24`) — Planned:**  
-  First-run on-device setup launcher (`.nsp` picker + `prod.keys` picker + one-click extraction, NSO patching, shader setup, and automatic game launch).
-- **Stage 10 — Optional:**  
-  Port Sonic Generations v0 binary patch offsets to v1 (`d91c67509c6aed8d949e33c6b1aee307`).
-
-See [SXSG_PROGRESS.md](SXSG_PROGRESS.md) for the detailed technical changelog, memory offsets, critical invariants, and build notes.
 
 ---
 
@@ -67,10 +58,10 @@ See [SXSG_PROGRESS.md](SXSG_PROGRESS.md) for the detailed technical changelog, m
 │       ├── games/01005EA01C0FC000/  # SXSG game profile (game.tsv, android.tsv, shader tables)
 │       ├── host/                    # Horizon OS HLE & binary rewriter/loader
 │       ├── gfx/                     # NVN layer, texture helpers & shader splitter/translator
-│       └── settings.tsv             # Host runtime environment switch registry
+│       └── settings.tsv             # Host runtime environment switch registry (394 switches)
 ├── tests/                           # Unit & C-harness tests
 ├── docs/                            # Engine architecture & development documentation
-└── SXSG_PROGRESS.md                 # SXSG-specific technical log, roadmap & constraints
+└── SXSG_PROGRESS.md                 # Detailed SXSG technical changelog, offsets & build notes
 ```
 
 ---
@@ -79,31 +70,29 @@ See [SXSG_PROGRESS.md](SXSG_PROGRESS.md) for the detailed technical changelog, m
 
 ### Prerequisites
 - **Python 3.11+** (`pip install -r requirements.txt`)
-- **Android NDK** (`ANDROID_NDK_HOME` or `--ndk`)
-- **.NET SDK 10** (for `nx_extract` / `dmsh_xlate` in the full port pipeline)
-- **Android `platform-tools` (`adb`)** and an APK signing key
-- Your own dumped **Sonic X Shadow Generations** `.nsp`/`.xci` and `prod.keys`
+- **Android NDK** (`ANDROID_NDK_HOME` or `--ndk`) and Android SDK `build-tools`
+- **.NET SDK 10** (for `nx_extract` / `dmsh_xlate` when building shader bundles / `sxsg_mods.bin` from an `.nsp`)
+- Your own legally dumped **Sonic X Shadow Generations** v0 (`1.00`) `.nsp` and `prod.keys`
 
-### Build the Native Host (`libdmhost.so`)
+### Build the Native Host (`libdmhost.so` + `libadrenotools`)
 ```bash
 python3 nxnative/dm/android/build.py \
   --game 01005EA01C0FC000 \
   --ndk "$ANDROID_NDK_HOME" \
-  --release --lib --adrenotools \
-  --out .work/sxsg-host
+  --release --adrenotools \
+  --out .work/shadow1080-opt55
 ```
 
-### Repackage an Existing SXSG APK with Updated `libdmhost.so`
+### Package the Self-Contained `SXSG-Native.apk`
 ```bash
-python3 nxnative/dm/android/apk/apkdriver.py \
-  <input.apk> <output.apk> <signing-key.json> \
-  --host .work/sxsg-host/libdmhost.so
-```
-
-### Full CLI Port Pipeline
-```bash
-python3 -m porter doctor
-python3 -m porter port <game_folder> -k <prod.keys> --install
+python3 nxnative/dm/android/tools/pack_sxsg_apk.py \
+  --libdmhost .work/shadow1080-opt55/libdmhost.so \
+  --adrenotools-dir .work/shadow1080-opt55 \
+  --sxmp .work/sxsg-opt24/sxsg_mods.bin \
+  --shadow-shaders .work/sxsg-input/01005EA01C0FC000_build/android/shaders.dmsv \
+  --sonic-shaders .work/sxsg-sonic-input/01005EA01C0FC001_build/android/shaders.dmsv \
+  --version-code 60 \
+  --out .work/final-artifacts/SXSG-Native.apk
 ```
 
 ### Run Unit Tests
@@ -115,7 +104,7 @@ python3 -m unittest discover tests
 
 ## Legal Notice
 
-You must dump your own copy of *Sonic X Shadow Generations* and your own `prod.keys` from a Nintendo Switch console you own. Do not distribute APKs, data packs, shaders, or extracted game binaries built from copyrighted files.
+You must dump your own copy of *Sonic X Shadow Generations* and your own `prod.keys` from a Nintendo Switch console you own. Do not distribute copyrighted assets, extracted game binaries, shaders, or encryption keys.
 
 ## Credits & License
 

@@ -144,22 +144,22 @@ public final class LauncherActivity extends Activity {
         card.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Первый запуск: выберите образ .nsp и файл ключей prod.keys");
+        subtitle.setText("First launch: select your .nsp game dump and prod.keys");
         subtitle.setTextColor(0xFF9AA7BD);
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         subtitle.setPadding(0, dp(4), 0, dp(14));
         card.addView(subtitle);
 
-        // Row 1: Выбрать NSP
+        // Row 1: Select NSP
         LinearLayout r1 = new LinearLayout(this);
         r1.setOrientation(LinearLayout.HORIZONTAL);
         r1.setGravity(Gravity.CENTER_VERTICAL);
-        pickNspBtn = makeButton("Выбрать NSP", 0xFF28354A);
+        pickNspBtn = makeButton("Select NSP", 0xFF28354A);
         pickNspBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { openPicker(REQ_PICK_NSP); }
         });
         nspLabel = new TextView(this);
-        nspLabel.setText("Файл не выбран");
+        nspLabel.setText("No file selected");
         nspLabel.setTextColor(0xFFC5D0E0);
         nspLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         nspLabel.setPadding(dp(14), 0, 0, 0);
@@ -167,17 +167,17 @@ public final class LauncherActivity extends Activity {
         r1.addView(nspLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         card.addView(r1);
 
-        // Row 2: Выбрать prod.keys
+        // Row 2: Select prod.keys
         LinearLayout r2 = new LinearLayout(this);
         r2.setOrientation(LinearLayout.HORIZONTAL);
         r2.setGravity(Gravity.CENTER_VERTICAL);
         r2.setPadding(0, dp(10), 0, dp(14));
-        pickKeysBtn = makeButton("Выбрать prod.keys", 0xFF28354A);
+        pickKeysBtn = makeButton("Select prod.keys", 0xFF28354A);
         pickKeysBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { openPicker(REQ_PICK_KEYS); }
         });
         keysLabel = new TextView(this);
-        keysLabel.setText("Файл не выбран");
+        keysLabel.setText("No file selected");
         keysLabel.setTextColor(0xFFC5D0E0);
         keysLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         keysLabel.setPadding(dp(14), 0, 0, 0);
@@ -185,8 +185,8 @@ public final class LauncherActivity extends Activity {
         r2.addView(keysLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         card.addView(r2);
 
-        // Action button: Распаковать
-        unpackBtn = makeButton("Распаковать", 0xFF1E78FF);
+        // Action button: Unpack
+        unpackBtn = makeButton("Unpack", 0xFF1E78FF);
         unpackBtn.setEnabled(false);
         unpackBtn.setAlpha(0.45f);
         unpackBtn.setOnClickListener(new View.OnClickListener() {
@@ -265,11 +265,11 @@ public final class LauncherActivity extends Activity {
             if (c != null) c.close();
         }
         if (name == null) name = uri.getLastPathSegment();
-        if (name == null) name = "выбран";
+        if (name == null) name = "selected";
         if (size > 0) {
             double gb = size / (1024.0 * 1024.0 * 1024.0);
-            if (gb >= 0.1) return String.format("%s (%.2f ГБ)", name, gb);
-            return String.format("%s (%.1f КБ)", name, size / 1024.0);
+            if (gb >= 0.1) return String.format("%s (%.2f GB)", name, gb);
+            return String.format("%s (%.1f KB)", name, size / 1024.0);
         }
         return name;
     }
@@ -308,7 +308,7 @@ public final class LauncherActivity extends Activity {
                     + folderSize(new File(root, "shaders.dmsv"));
             if (avail + existing < REQUIRED_TOTAL_BYTES) {
                 showError(String.format(
-                        "Недостаточно свободного места: доступно %.1f ГБ, требуется около %.1f ГБ.",
+                        "Not enough free space: %.1f GB available, about %.1f GB required.",
                         avail / (1024.0 * 1024.0 * 1024.0),
                         (REQUIRED_TOTAL_BYTES - existing) / (1024.0 * 1024.0 * 1024.0)));
                 return;
@@ -323,7 +323,7 @@ public final class LauncherActivity extends Activity {
         progressBar.setVisibility(View.VISIBLE);
         progressBar.setProgress(0);
         progressLabel.setVisibility(View.VISIBLE);
-        progressLabel.setText("Подготовка к распаковке...");
+        progressLabel.setText("Preparing to unpack...");
 
         final Uri pickedNsp = nspUri;
         final Uri pickedKeys = keysUri;
@@ -340,7 +340,7 @@ public final class LauncherActivity extends Activity {
 
                     byte[] keysBytes = readKeys(pickedKeys);
                     pfd = getContentResolver().openFileDescriptor(pickedNsp, "r");
-                    if (pfd == null) throw new IOException("Не удалось открыть файл NSP.");
+                    if (pfd == null) throw new IOException("Failed to open the NSP file.");
 
                     errorMsg = NspExtractor.nativeExtract(
                             pfd.getFd(),
@@ -360,12 +360,12 @@ public final class LauncherActivity extends Activity {
                                             : 0;
                                     final String msg;
                                     if (totalBytes > (100L << 20)) {
-                                        msg = String.format("%s — %d/%d файлов (%.2f / %.2f ГБ)",
+                                        msg = String.format("%s — %d/%d files (%.2f / %.2f GB)",
                                                 stage, doneFiles, totalFiles,
                                                 doneBytes / (1024.0 * 1024.0 * 1024.0),
                                                 totalBytes / (1024.0 * 1024.0 * 1024.0));
                                     } else if (totalBytes > (1L << 20)) {
-                                        msg = String.format("%s — %.1f / %.1f МБ",
+                                        msg = String.format("%s — %.1f / %.1f MB",
                                                 stage, doneBytes / (1024.0 * 1024.0), totalBytes / (1024.0 * 1024.0));
                                     } else {
                                         msg = stage;
@@ -382,7 +382,7 @@ public final class LauncherActivity extends Activity {
                     if (errorMsg == null) {
                         marker.delete();
                         if (!isDataReady(root)) {
-                            errorMsg = "Распаковка завершилась, но не все файлы игры найдены.";
+                            errorMsg = "Extraction finished, but not all game files were found.";
                         }
                     }
                 } catch (Exception e) {
@@ -412,14 +412,14 @@ public final class LauncherActivity extends Activity {
 
     private byte[] readKeys(Uri uri) throws IOException {
         try (InputStream is = getContentResolver().openInputStream(uri)) {
-            if (is == null) throw new IOException("Не удалось прочитать prod.keys.");
+            if (is == null) throw new IOException("Failed to read prod.keys.");
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
             int total = 0;
             while ((n = is.read(buf)) >= 0) {
                 total += n;
-                if (total > (1 << 20)) throw new IOException("Файл ключей слишком большой (> 1 МБ).");
+                if (total > (1 << 20)) throw new IOException("Key file is too large (> 1 MB).");
                 bos.write(buf, 0, n);
             }
             return bos.toByteArray();
