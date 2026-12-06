@@ -320,3 +320,14 @@ git fetch upstream && git log --oneline main..upstream/main
   - Таймер сохранения кеша пайплайнов каждые `1800` кадров запускает поток `vk pcache save` (nice `15`, off-Prime, исключён из ADPF `task_ticks`) только при `vk_pipeline_cache_dirty()`.
   - В `completion_main` убран повторный вызов `vkGetQueryPoolResults(V.dev, g_tsq, ...)` на каждую отправку кадров.
 - **APK**: `SonicXShadowGenerations-shadow120-1080-opt48.apk` (`versionCode=52`, `187678577` байт, SHA-256 `5b181d28765dca1f7aac99195df383ad875d0cb847adae96c4e85ae4aacde20c`).
+
+## Сборка `opt49` (`versionCode=53`, 2026-12-06)
+- **Одиночный `clock_nanosleep` в `sleep_precise` (`hle_thread.c`)**: на Android каскадный `nanosleep` по 3/4 остатка (дававший 5–10 прерываний `hrtimer` на каждый `svcSleepThread` и ломавший глубокий сон C-state у 30 рабочих потоков) заменён на единичный системный вызов `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, ...)`.
+- **Единое управление QoS/спином для Sonic Generations + надёжное уведение потоков с Prime-ядер (`front_android.c`, `perf_android.c`, `hle_thread.c`, `gfx_vk_exec_xfb.inc`, `hle_movie.c`, `nvn_bc.c`)**:
+  - Для Sonic (`g_program_index == 1`) также включены `DM_QOS_MAP=1`, `DM_YIELD_BACKOFF=250:300` и `DM_SPIN_POLL=300` (при сохранении короткого спин-хэндоффа 8 мкс для 2-буферного свайпчейна на флагманах).
+  - `dm_perf_guest_thread()` получил потоково-локальный ретрай (до 60 раз при отказе `sched_setaffinity` во время стартовой миграции cpuset на Snapdragon 8 Elite) с периодической перепроверкой из `svc_thread_impl()`, а также подключён к `cpipe_record_thread` (nice `15`), `md_worker` (nice `4`) и `decode_worker`.
+- **Устранение лишних пробуждений, Binder IPC и команд GPU (`front_android.c`, `gfx_vk_core.c`, `hle_audio.c`, `hle_audren.c`)**:
+  - `pad_watch` пропускает опрос в фоне (`g_bg`), кеширует сырой массив `InputDevice.getDeviceIds()` + `g_pad_in` (убирает ~15–20 Binder IPC/с без подключённого геймпада) и спит 2 с при отсутствии активного геймпада; `temp_watch` также пропускает фон (`g_bg`) и переиспользует `GlobalRef` строки `"temperature"`.
+  - В `gfx_vk_core.c` буфер `cpend->pmeta` (`24.6 КБ`) выделяется лениво только при `npass > 0` (`sizeof(cpend)` снижен с `24640` до `64` байт на каждый submit), а `vkCmdResetQueryPool(g_cq, ...)` в `begin_segment()` сбрасывает только реально использованные (`s->cq_dirty`) запросы.
+  - На Android `au_watchdog` переведён на тик `100 мс` (`500 мс` при `g_suspended`), а в `hle_audren.c` чтение `DM_AUDREN_TRACE` кешируется (раз в 256 обновлений).
+- **APK**: `SonicXShadowGenerations-shadow120-1080-opt49.apk` (`versionCode=53`, `187678577` байт, SHA-256 `954c7222fae9097dce7c44d98030b12de8bb7f854d9d91e4df39a8233922ba57`).

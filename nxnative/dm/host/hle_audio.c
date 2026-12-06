@@ -269,15 +269,24 @@ void dm_audio_route_device(int32_t id) {
 // After 200 ms without a callback the silent sink takes over (the game's audio keeps its real-time pace) and the AudioUnit is retried after 1, 2, 4, 8 s. A late wake-up of the watchdog itself (the whole process was stopped) only restarts the count.
 // The time is read under g_aos_lock: au_go stamps wd_t under it too, and a watchdog time read before the lock was older than the stamp of an AudioUnit the return from the background had just
 // started (DRAGON QUEST VII Reimagined on an iPhone: "has not called back for 18446744073662 ms", a restart of a running AudioUnit)
+#ifdef __ANDROID__
+enum { WD_TICK_MS = 100, WD_STALL_MS = 200 };
+#else
 enum { WD_TICK_MS = 50, WD_STALL_MS = 200 };
+#endif
 static void *au_watchdog(void *p) {
     (void)p; uint64_t last = now_ns();
 #ifdef __ANDROID__
     setpriority(PRIO_PROCESS, 0, 10);
+    int susp = 0;
 #endif
     if (dm_perf_guest_thread) dm_perf_guest_thread();
     for (;;) {
+#ifdef __ANDROID__
+        usleep(susp ? 500000 : WD_TICK_MS * 1000);
+#else
         usleep(WD_TICK_MS * 1000);
+#endif
         pthread_mutex_lock(&g_aos_lock);
         uint64_t t = now_ns(), gap = t - last; last = t;
         for (int i = 0; i < AOMAX; i++) {
@@ -301,6 +310,9 @@ static void *au_watchdog(void *p) {
                 if (a->backend == BK_AU) LOG("audio #%d: AudioUnit restarted", a->id);
             }
         }
+#ifdef __ANDROID__
+        susp = g_suspended;
+#endif
         pthread_mutex_unlock(&g_aos_lock);
     }
     return NULL;

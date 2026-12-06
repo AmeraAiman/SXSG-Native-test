@@ -868,11 +868,27 @@ static void *pad_watch(void *a) {
     jmethodID mVen = cID ? (*E)->GetMethodID(E, cID, "getVendorId", "()I") : NULL, mProd = cID ? (*E)->GetMethodID(E, cID, "getProductId", "()I") : NULL;
     if (jx(E) || !mIds || !mGet || !mSrc || !mVirt || !mName || !mVen || !mProd) { LOG("[RED] [input] InputDevice methods missing: attached controllers are not watched"); return NULL; }
     int prev[16], used[16], np = 0;
+    int prev_raw[64], prev_raw_n = -1, prev_in = -2, last_nu = 0;
     for (;;) {
+        if (atomic_load(&g_bg)) { sleep(2); continue; }
         int ids[16], on[16], n = 0, nu = 0, in = atomic_load(&g_pad_in);
         jintArray arr = (*E)->CallStaticObjectMethod(E, cID, mIds);
         if (!jx(E) && arr) {
             jsize len = (*E)->GetArrayLength(E, arr); jint *v = (*E)->GetIntArrayElements(E, arr, NULL);
+            if (v && len >= 0 && len <= 64 && (int)len == prev_raw_n && in == prev_in &&
+                (len == 0 || !memcmp(v, prev_raw, (size_t)len * sizeof(jint)))) {
+                (*E)->ReleaseIntArrayElements(E, arr, v, JNI_ABORT);
+                (*E)->DeleteLocalRef(E, arr);
+                sleep(last_nu ? 1 : 2);
+                continue;
+            }
+            if (v && len >= 0 && len <= 64) {
+                if (len) memcpy(prev_raw, v, (size_t)len * sizeof(jint));
+                prev_raw_n = (int)len;
+                prev_in = in;
+            } else {
+                prev_raw_n = -1;
+            }
             for (jsize i = 0; v && i < len && n < 16; i++) {
                 jobject d = (*E)->CallStaticObjectMethod(E, cID, mGet, v[i]); if (jx(E) || !d) continue;
                 jint src = (*E)->CallIntMethod(E, d, mSrc); jboolean virt = (*E)->CallBooleanMethod(E, d, mVirt);
@@ -897,6 +913,8 @@ static void *pad_watch(void *a) {
             }
             if (v) (*E)->ReleaseIntArrayElements(E, arr, v, JNI_ABORT);
             (*E)->DeleteLocalRef(E, arr);
+        } else {
+            prev_raw_n = -1;
         }
         for (int k = 0; k < np; k++) { int still = 0; for (int i = 0; i < n; i++) still |= ids[i] == prev[k]; if (!still) { LOG("[input] controller detached (device %d)", prev[k]); pad_gone(prev[k]); } }
         if (atomic_exchange(&g_pads, nu) && !nu) {   // the last one went: the device's motor for rumble
@@ -904,7 +922,8 @@ static void *pad_watch(void *a) {
             LOG("[input] no controller in use: vibration returns to the phone");
         }
         memcpy(prev, ids, sizeof ids); memcpy(used, on, sizeof on); np = n;
-        sleep(1);
+        last_nu = nu;
+        sleep(nu ? 1 : 2);
     }
     return NULL;
 }
@@ -965,31 +984,34 @@ static void *temp_watch(void *a) {
         if (fn_acq && fn_get_status) tm = fn_acq();
         if (!tm && !fn_get_status) dlclose(lib_a);
     }
-    jobject filter = NULL; jmethodID mReg = NULL, mInt = NULL;
+    jobject filter = NULL; jstring k_temp = NULL; jmethodID mReg = NULL, mInt = NULL;
     if ((*vm)->AttachCurrentThread(vm, &E, NULL) == JNI_OK) {
         jclass cF = (*E)->FindClass(E, "android/content/IntentFilter"); jmethodID mF = cF ? (*E)->GetMethodID(E, cF, "<init>", "(Ljava/lang/String;)V") : NULL;
         jstring act = (*E)->NewStringUTF(E, "android.intent.action.BATTERY_CHANGED");
         jobject fl = mF && act ? (*E)->NewObject(E, cF, mF, act) : NULL; if (!jx(E) && fl) filter = (*E)->NewGlobalRef(E, fl);
+        jstring kt = (*E)->NewStringUTF(E, "temperature");
+        if (!jx(E) && kt) k_temp = (*E)->NewGlobalRef(E, kt);
+        if (kt) (*E)->DeleteLocalRef(E, kt);
         jclass cA = (*E)->GetObjectClass(E, g_act->clazz);
         mReg = cA ? (*E)->GetMethodID(E, cA, "registerReceiver", "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;") : NULL;
         jclass cI = (*E)->FindClass(E, "android/content/Intent"); mInt = cI ? (*E)->GetMethodID(E, cI, "getIntExtra", "(Ljava/lang/String;I)I") : NULL;
         if (jx(E)) mReg = NULL;
     }
     LOG("[perf] temperatures for the counter: %d chip zones readable, battery %s, AThermal %s", nz,
-        filter && mReg && mInt ? "from the battery intent" : "not readable", (tm && fn_get_status) ? "available" : "unavailable");
-    if (!nz && !(filter && mReg && mInt) && !(tm && fn_get_status)) { if (tm && fn_rel) fn_rel(tm); return NULL; }
+        filter && k_temp && mReg && mInt ? "from the battery intent" : "not readable", (tm && fn_get_status) ? "available" : "unavailable");
+    if (!nz && !(filter && k_temp && mReg && mInt) && !(tm && fn_get_status)) { if (tm && fn_rel) fn_rel(tm); return NULL; }
     for (;;) {
         struct timespec d = {2, 0}; nanosleep(&d, NULL);
-        if (mono_ns() - atomic_load(&g_temp_want) > 5000000000ll) continue;   // the counter is off
+        if (atomic_load(&g_bg) || mono_ns() - atomic_load(&g_temp_want) > 5000000000ll) continue;   // the counter is off or backgrounded
         long hi = -1000000;
         for (int i = 0; i < nz; i++) { FILE *f = fopen(zones[i], "r"); long v; if (f) { if (fscanf(f, "%ld", &v) == 1) { if (v > 1000) v /= 1000; if (v > hi && v < 200) hi = v; } fclose(f); } }   // millidegrees on most kernels
         if (nz) atomic_store(&g_temp_soc, hi > -1000000 ? (int)hi : -1000);
         if (tm && fn_get_status) atomic_store(&g_temp_status, (int)fn_get_status(tm));
-        if (filter && mReg && mInt) {
-            jobject in = (*E)->CallObjectMethod(E, g_act->clazz, mReg, NULL, filter); jstring k = (*E)->NewStringUTF(E, "temperature");
-            jint t = in && k && !jx(E) ? (*E)->CallIntMethod(E, in, mInt, k, -10000) : -10000; if (jx(E)) t = -10000;
+        if (filter && k_temp && mReg && mInt) {
+            jobject in = (*E)->CallObjectMethod(E, g_act->clazz, mReg, NULL, filter);
+            jint t = in && !jx(E) ? (*E)->CallIntMethod(E, in, mInt, k_temp, -10000) : -10000; if (jx(E)) t = -10000;
             atomic_store(&g_temp_bat, t > -10000 ? (t + 5) / 10 : -1000);
-            if (in) (*E)->DeleteLocalRef(E, in); if (k) (*E)->DeleteLocalRef(E, k);
+            if (in) (*E)->DeleteLocalRef(E, in);
         }
     }
     if (tm && fn_rel) fn_rel(tm);
@@ -1980,13 +2002,14 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
               setenv("DM_SVC_SPIN", low_clock ? "0" : "1", 0);
               setenv("DM_SVC_SPIN_US", low_clock ? "0" : "8", 0);
           } else {
-              // Shadow Generations: 30 worker threads — disable SVC busy-spin, tighten yield/spin backoff, and map thread QoS by priority.
+              // Shadow Generations: 30 worker threads — disable SVC busy-spin.
               setenv("DM_SVC_SPIN", "0", 0);
               setenv("DM_SVC_SPIN_US", "0", 0);
-              setenv("DM_QOS_MAP", "1", 0);
-              setenv("DM_YIELD_BACKOFF", "250:300", 0);
-              setenv("DM_SPIN_POLL", "300", 0);
           }
+          // Apply priority-to-QoS mapping and tightened yield/spin backoff to both Sonic and Shadow.
+          setenv("DM_QOS_MAP", "1", 0);
+          setenv("DM_YIELD_BACKOFF", "250:300", 0);
+          setenv("DM_SPIN_POLL", "300", 0);
           LOG("SXSG CPU max %ld MHz (%s): spin=%s/%s qos_map=%s pin_guest=%s lrz=%s cb_draws=%s pq_max=%s turbo=%s motion=%s shake=%s",
               max_mhz, low_clock ? "mid/low" : "flagship",
               getenv("DM_SVC_SPIN") ? getenv("DM_SVC_SPIN") : "1",

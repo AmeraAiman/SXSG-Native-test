@@ -7,6 +7,9 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <sys/resource.h>
+#endif
 #include "vpx/vpx_decoder.h"
 #include "vpx/vp8dx.h"
 #include "hle_movie_avc.h"   // H.264 on VideoToolbox
@@ -442,6 +445,11 @@ static void *md_worker(void *arg) {
     mdec_t *d = arg;
     pthread_setname_np("dm movie decoder");
     dm_host_helper_qos(QOS_CLASS_USER_INITIATED);   // under DM_QOS_MAP: decodes ahead of playback, not on the frame's critical path
+#ifdef __ANDROID__
+    setpriority(PRIO_PROCESS, 0, 4);
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
+#endif
     pthread_mutex_lock(&d->wmu);
     for (;;) {
         while (d->job == MDJ_NONE) pthread_cond_wait(&d->wcv, &d->wmu);

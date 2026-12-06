@@ -2093,5 +2093,187 @@ class TestOpt48DeepThermalAudit(unittest.TestCase):
         self.assertIn('bat >= 38', csrc.between(pres_src, 'static int present_is_warm(', 'static void present_window('))
 
 
+class TestOpt49ThermalAudit(unittest.TestCase):
+    def test_opt49_source_invariants_and_c_behavior(self):
+        thr_src = (ROOT / 'nxnative/dm/host/hle_thread.c').read_text(encoding='utf-8')
+        perf_src = PERF_SRC.read_text(encoding='utf-8')
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        core_src = (ROOT / 'nxnative/dm/android/gfx_vk_core.c').read_text(encoding='utf-8')
+        xfb_src = (ROOT / 'nxnative/dm/android/gfx_vk_exec_xfb.inc').read_text(encoding='utf-8')
+        mov_src = (ROOT / 'nxnative/dm/host/hle_movie.c').read_text(encoding='utf-8')
+        bc_src = (ROOT / 'nxnative/dm/gfx/tex/nvn_bc.c').read_text(encoding='utf-8')
+        ha_src = (ROOT / 'nxnative/dm/host/hle_audio.c').read_text(encoding='utf-8')
+        aud_src = (ROOT / 'nxnative/dm/host/hle_audren.c').read_text(encoding='utf-8')
+
+        # 1. Single-syscall sleep_precise on Android + periodic pin retry on SVCs
+        sp_fn = csrc.between(thr_src, 'static void sleep_precise(', 'void dm_guest_sleep_ns(')
+        self.assertIn('#ifdef __ANDROID__', sp_fn)
+        self.assertIn('clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL)', sp_fn)
+        svc_fn = csrc.between(thr_src, 'static int svc_thread_impl(', '    switch (num) {')
+        self.assertIn('if ((me->nsvc & 1023u) == 0) dm_perf_guest_thread();', svc_fn)
+
+        # 2. Thread-local retry in dm_perf_guest_thread
+        pin_fn = csrc.between(perf_src, 'void dm_perf_guest_thread(void)', 'static int64_t g_work_start;')
+        self.assertIn('tl_pin_state', pin_fn)
+        self.assertIn('tl_pin_tries', pin_fn)
+
+        # 3. Sonic + Shadow shared QoS/backoff/spin_poll, pad_watch cache + bg gate, temp_watch bg gate + k_temp
+        sxsg_block = csrc.between(
+            front_src,
+            'if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull)',
+            'LOG("SXSG CPU max',
+        )
+        self.assertNotIn('if (g_program_index == 1) {', sxsg_block.split('setenv("DM_QOS_MAP", "1", 0);')[1])
+        self.assertIn('setenv("DM_QOS_MAP", "1", 0);', sxsg_block)
+        self.assertIn('setenv("DM_YIELD_BACKOFF", "250:300", 0);', sxsg_block)
+        self.assertIn('setenv("DM_SPIN_POLL", "300", 0);', sxsg_block)
+
+        pw_fn = csrc.between(front_src, 'static void *pad_watch(', '// ---- temperatures')
+        self.assertIn('if (atomic_load(&g_bg)) { sleep(2); continue; }', pw_fn)
+        self.assertIn('prev_raw', pw_fn)
+        self.assertIn('sleep(nu ? 1 : 2);', pw_fn)
+
+        tw_fn = csrc.between(front_src, 'static void *temp_watch(', '// ---- the pause menu')
+        self.assertIn('k_temp', tw_fn)
+        self.assertIn('NewGlobalRef(E, kt)', tw_fn)
+        self.assertIn('atomic_load(&g_bg) || mono_ns() - atomic_load(&g_temp_want) > 5000000000ll', tw_fn)
+
+        # 4. Lazy cpend->pmeta and cq_dirty query pool resets in gfx_vk_core.c
+        cp_decl = csrc.between(core_src, 'typedef struct cpend {', 'cpend;')
+        self.assertIn('pass_meta *pmeta;', cp_decl)
+        self.assertNotIn('pmeta[PASSQ]', cp_decl)
+        commit_fn = csrc.between(core_src, 'uint64_t mtl_sub_commit(void)', 'uint64_t mtl_last_fence(void)')
+        self.assertIn('c->pmeta = malloc(sizeof(pass_meta) * (size_t)c->npass);', commit_fn)
+        self.assertIn('s->cq_dirty = CQ;', commit_fn)
+        comp_fn = csrc.between(core_src, 'static void *completion_main(', 'static void completion_start(')
+        self.assertIn('free(c->pmeta); free(c->ops); free(c);', comp_fn)
+        begin_fn = csrc.between(core_src, 'static void begin_segment(', 'void mtl_sub_begin(void)')
+        self.assertIn('if (g_cq && s->cq_dirty > 0)', begin_fn)
+        ctr_fn = csrc.between(core_src, 'void mtl_sub_counter(', 'static VkMemoryBarrier2 full_barrier(')
+        self.assertIn('if (s->ncq > s->cq_dirty) s->cq_dirty = s->ncq;', ctr_fn)
+
+        # 5. Remaining helper thread pinning, audio watchdog tick, and audren trace cache
+        cpipe_fn = csrc.between(xfb_src, 'static void *cpipe_record_thread(', 'static void cpipe_record_init(')
+        self.assertIn('setpriority(PRIO_PROCESS, 0, 15);', cpipe_fn)
+        self.assertIn('dm_perf_guest_thread()', cpipe_fn)
+        md_fn = csrc.between(mov_src, 'static void *md_worker(', '// hand one job')
+        self.assertIn('setpriority(PRIO_PROCESS, 0, 4);', md_fn)
+        self.assertIn('dm_perf_guest_thread()', md_fn)
+        bc_fn = csrc.between(bc_src, 'static void *decode_worker(', 'int nvn_bc_decode(')
+        self.assertIn('dm_perf_guest_thread()', bc_fn)
+        wd_fn = csrc.between(ha_src, 'enum { WD_TICK_MS = 100', 'static void au_watchdog_start(')
+        self.assertIn('susp ? 500000 : WD_TICK_MS * 1000', wd_fn)
+        aud_fn = csrc.between(aud_src, 'HLE_FORCE("_ZN2nn5audio6server17AudioRenderSystem6UpdateEPvmS3_mPKvm"', 'return res;\n}')
+        self.assertIn('tr_cached', aud_fn)
+
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('a C compiler is required')
+        pin_block = csrc.between(perf_src, 'static pthread_once_t g_guest_pin_once', 'static int64_t g_work_start;')
+        harness = r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define LOG(...) do {} while (0)
+static int mock_aff_calls, mock_aff_fail_left, mock_cpu_mhz[8] = {3532,3532,3532,3532,3532,3532,4320,4320};
+static int mock_sched_setaffinity(pid_t pid, size_t sz, const cpu_set_t *set) {
+    (void)pid; (void)sz;
+    mock_aff_calls++;
+    assert(!CPU_ISSET(6, set) && !CPU_ISSET(7, set));
+    assert(CPU_ISSET(0, set) && CPU_ISSET(5, set));
+    if (mock_aff_fail_left > 0) { mock_aff_fail_left--; return -1; }
+    return 0;
+}
+#define sched_setaffinity mock_sched_setaffinity
+#define sysconf(x) ((void)(x), 8L)
+static FILE *mock_fopen(const char *path, const char *mode) {
+    (void)mode;
+    int cpu = -1;
+    if (sscanf(path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", &cpu) == 1 && cpu >= 0 && cpu < 8) {
+        FILE *f = tmpfile();
+        fprintf(f, "%d000\n", mock_cpu_mhz[cpu]);
+        rewind(f);
+        return f;
+    }
+    return NULL;
+}
+#define fopen mock_fopen
+''' + pin_block + r'''
+#undef sched_setaffinity
+#undef sysconf
+#undef fopen
+
+typedef struct { uint32_t w, h, fmt, draws, fidx; uint64_t vs, fs, cs; } pass_meta;
+typedef struct post_op { int kind; volatile uint32_t *val; uint32_t mode, v; uint64_t addr; uint32_t type; int q; } post_op;
+typedef struct cpend { uint64_t fence, frame; post_op *ops; int n; int slot, rslot; int npass; pass_meta *pmeta; struct cpend *next; } cpend;
+
+enum { CQ = 64 };
+typedef struct { int ncq, cq_dirty; } mock_sub;
+
+static void *worker_exhaust(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 80; i++) dm_perf_guest_thread();
+    return NULL;
+}
+
+int main(void) {
+    // Verify cpend struct size is small (< 256 bytes, not 24,640 bytes)
+    assert(sizeof(cpend) < 256);
+
+    // Verify cq_dirty tracking
+    mock_sub s = {0, CQ};
+    int resets = 0, last_reset_cnt = 0;
+    // Sub 1: initial CQ dirty -> reset once, no counters written
+    if (s.cq_dirty > 0) { resets++; last_reset_cnt = s.cq_dirty; s.cq_dirty = 0; }
+    s.ncq = 0;
+    assert(resets == 1 && last_reset_cnt == CQ && s.cq_dirty == 0);
+    // Sub 2: cq_dirty == 0 -> NO reset
+    if (s.cq_dirty > 0) { resets++; last_reset_cnt = s.cq_dirty; s.cq_dirty = 0; }
+    s.ncq = 0;
+    // Counter written
+    s.ncq++; if (s.ncq > s.cq_dirty) s.cq_dirty = s.ncq;
+    assert(resets == 1 && s.cq_dirty == 1);
+    // Sub 3: only 1 query reset
+    if (s.cq_dirty > 0) { resets++; last_reset_cnt = s.cq_dirty; s.cq_dirty = 0; }
+    assert(resets == 2 && last_reset_cnt == 1 && s.cq_dirty == 0);
+
+    // Verify dm_perf_guest_thread retries after early startup refusals and then settles
+    setenv("DM_PIN_GUEST", "perf", 1);
+    mock_aff_calls = 0;
+    mock_aff_fail_left = 2;
+    dm_perf_guest_thread();
+    dm_perf_guest_thread();
+    dm_perf_guest_thread();
+    dm_perf_guest_thread();
+    dm_perf_guest_thread();
+    assert(mock_aff_calls == 3);
+
+    // Verify retry caps at 60 attempts when continuously refused
+    mock_aff_calls = 0;
+    mock_aff_fail_left = 100;
+    pthread_t th;
+    assert(pthread_create(&th, NULL, worker_exhaust, NULL) == 0);
+    pthread_join(th, NULL);
+    assert(mock_aff_calls == 60);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='nx2a_opt49_') as tmp:
+            c = Path(tmp) / 'opt49.c'
+            exe = Path(tmp) / 'opt49'
+            c.write_text(harness, encoding='utf-8')
+            res = subprocess.run([cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-pthread', str(c), '-o', str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            res = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

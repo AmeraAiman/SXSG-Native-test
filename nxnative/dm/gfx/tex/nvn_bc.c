@@ -88,6 +88,10 @@ static void decode_rows(const bc_job_t *j) {
 }
 
 static void *decode_worker(void *arg) {
+#ifdef __ANDROID__
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
+#endif
     decode_rows((const bc_job_t *)arg);
     return NULL;
 }

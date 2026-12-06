@@ -292,8 +292,16 @@ static void guest_pin_init(void) {
     LOG("[perf] guest threads pinned to CPUs%s (perf, up to %ld MHz)", l, pin_max ? pin_max : lo);
 }
 void dm_perf_guest_thread(void) {
+    static _Thread_local int tl_pin_state;   // 0 = untried, 1 = settled, 2 = refused
+    static _Thread_local int tl_pin_tries;
+    if (tl_pin_state == 1) return;
     pthread_once(&g_guest_pin_once, guest_pin_init);
-    if (g_guest_pin_ready) sched_setaffinity(0, sizeof g_guest_cpu_set, &g_guest_cpu_set);
+    if (!g_guest_pin_ready) { tl_pin_state = 1; return; }
+    if (sched_setaffinity(0, sizeof g_guest_cpu_set, &g_guest_cpu_set) == 0) {
+        tl_pin_state = 1;
+        return;
+    }
+    tl_pin_state = (++tl_pin_tries >= 60) ? 1 : 2;
 }
 
 static int64_t g_work_start;

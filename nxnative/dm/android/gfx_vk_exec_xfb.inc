@@ -506,6 +506,9 @@ static struct { uint64_t k[3]; } g_cprecq[CPREC_Q]; static int g_cprecq_n, g_cpr
 static pthread_mutex_t g_cprecq_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_cprecq_cv = PTHREAD_COND_INITIALIZER;
 static void *cpipe_record_thread(void *arg) {
     (void)arg; pthread_setname_np(pthread_self(), "vk cpipe record"); static uint64_t b[CPREC_Q][3];
+    setpriority(PRIO_PROCESS, 0, 15);
+    extern __attribute__((weak)) void dm_perf_guest_thread(void);
+    if (dm_perf_guest_thread) dm_perf_guest_thread();
     for (;;) {
         pthread_mutex_lock(&g_cprecq_mu); while (!g_cprecq_n) pthread_cond_wait(&g_cprecq_cv, &g_cprecq_mu);
         int n = g_cprecq_n; for (int i = 0; i < n; i++) memcpy(b[i], g_cprecq[i].k, sizeof b[i]); g_cprecq_n = 0; pthread_mutex_unlock(&g_cprecq_mu);

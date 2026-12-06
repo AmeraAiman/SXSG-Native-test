@@ -366,7 +366,12 @@ HLE_FORCE("_ZN2nn5audio6server17AudioRenderSystem6UpdateEPvmS3_mPKvm", "renderer
     static Result (*orig)(void *, void *, size_t, void *, size_t, const void *, size_t); if (!orig) orig = gsym("_ZN2nn5audio6server17AudioRenderSystem6UpdateEPvmS3_mPKvm");
     static uint64_t last_r = ~0ull;
     static _Atomic uint64_t last_u_ns; static _Atomic int ntr;
-    const char *tre = getenv("DM_AUDREN_TRACE"); int tr = tre != NULL;   // (live: a DM_CTL env line)
+    static _Atomic int tr_cached = -1; static _Atomic uint32_t tr_n;
+    int tr = atomic_load_explicit(&tr_cached, memory_order_relaxed);
+    if (tr < 0 || (atomic_fetch_add_explicit(&tr_n, 1, memory_order_relaxed) & 255u) == 0) {
+        tr = getenv("DM_AUDREN_TRACE") != NULL;
+        atomic_store_explicit(&tr_cached, tr, memory_order_relaxed);
+    }
     uint64_t un = now_ns(), gap = un - atomic_exchange(&last_u_ns, un);
     uint64_t u = atomic_fetch_add(&g_updates, 1) + 1, r = atomic_load(&g_renders);
     if (last_r != ~0ull && r == last_r) {
