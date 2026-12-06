@@ -1,10 +1,23 @@
-# SXSG-Native — Sonic X Shadow Generations for Android
+# SXSG-Native
 
 Native arm64 Android port of **Sonic X Shadow Generations** (`01005EA01C0FC000`, package `org.nx2a.t01005ea01c0fc000`).  
 The game's Nintendo Switch arm64 binaries run natively on Android via a custom Horizon OS HLE runtime and NVN-to-Vulkan replay backend built on top of [nx2android](https://github.com/shirai91/nx2android) and [nxnative](https://github.com/seedds/nxnative).
 
 > **Bring your own legally dumped v0 (`1.00`) `.nsp` and `prod.keys`.**  
 > This repository contains **zero** copyrighted game assets, ROMs/NSPs/XCIs/NCAs, encryption keys, shaders (`shaders.dmsv`), or APKs.
+
+---
+
+## System Requirements
+
+| Requirement | Minimum | Recommended |
+|---|---|---|
+| **OS** | Android 10 (API 29)+, 64-bit (`arm64-v8a`) | Android 12+ (`arm64-v8a`) |
+| **CPU / SoC** | Mid-range arm64 SoC (e.g. Snapdragon 720G or equivalent; `Graphics: Low`, `540p`/`720p` + FSR) | Flagship arm64 SoC (Snapdragon 8 Gen 2 / 8 Gen 3 / 8 Elite for `1080p` 60 FPS Shadow / 120 FPS Sonic) |
+| **GPU & Driver** | Vulkan 1.1+ GPU — Adreno 618+ (bundled Mesa Turnip `libvulkan_freedreno.so` via `libadrenotools`) or Mali Vulkan 1.1+ | Adreno 740 / 830 with bundled Mesa Turnip |
+| **RAM** | 6 GB RAM (uses lazy multi-chunk pools + cold texture eviction) | 8–12+ GB RAM |
+| **Storage** | **15+ GB** free internal storage after extraction (both Program NCAs — **Shadow Generations** and **Sonic Generations** — are unpacked on-device) | **~20 GB** free internal storage recommended during first-run unpacking if the `.nsp` is stored locally |
+| **Game Files** | Legally dumped v0 (`1.00`) *Sonic X Shadow Generations* `.nsp` + `prod.keys` | Same |
 
 ---
 
@@ -31,7 +44,7 @@ The game's Nintendo Switch arm64 binaries run natively on Android via a custom H
 ## Quick Start (`SXSG-Native.apk`)
 
 1. Download **`SXSG-Native.apk`** from [GitHub Releases](../../releases) and install it on an arm64 Android device (Android 10+, Adreno with bundled Turnip or Mali Vulkan 1.1+).
-2. Prepare a legally dumped **v0 (`1.00`) Sonic X Shadow Generations** `.nsp` and your `prod.keys` (~12+ GiB free internal storage required for extraction).
+2. Prepare a legally dumped **v0 (`1.00`) Sonic X Shadow Generations** `.nsp` and your `prod.keys` (**15+ GB** free internal storage required after extraction because **both Program NCAs** — Shadow Generations + Sonic Generations — are unpacked on-device; ~20 GB free recommended during first-run unpacking if the `.nsp` is also kept on the device).
 3. Launch **Sonic X Shadow Generations** — on first run, select your `.nsp` and `prod.keys`, then tap **Unpack**.
 4. Once unpacking completes, the game launches automatically (subsequent launches skip setup and boot directly into the game).
 

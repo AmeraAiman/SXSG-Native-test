@@ -2,7 +2,7 @@
 
 ## 1. Project Identity & Verified Targets
 - **Upstream Base:** `6fa79f5` (`https://github.com/shirai91/nx2android.git`, remote `upstream`)
-- **Repository:** `https://github.com/SFEZSergey/nx2android-sxsg.git` (remote `origin`)
+- **Repository:** `https://github.com/SFEZSergey/SXSG-Native.git` (remote `origin`)
 - **Title ID:** `01005EA01C0FC000` (`Program 0`: Shadow Generations, `.` data root; `Program 1`: Sonic Generations `01005EA01C0FC001`, `program1/` data root)
 - **Android Package:** `org.nx2a.t01005ea01c0fc000`
 - **Verified Module Build IDs:**
