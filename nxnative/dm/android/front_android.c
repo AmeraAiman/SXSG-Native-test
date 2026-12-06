@@ -363,12 +363,14 @@ static void graphics_fsr_init(int fsr_setting) {
         graphics_fsr_apply(def_on);
     }
 }
+extern void vk_tex_set_quality(int preset) __attribute__((weak));
 static void graphics_quality_apply(int preset, int apply_live) {
     static const char *const q_names[3] = {"Low", "Medium", "High"};
     static const char *const q_env[3] = {"0", "1", "2"};
     int p = preset < 0 ? 0 : preset > 2 ? 2 : preset;
     atomic_store(&g_set_quality, p);
     setenv("DM_SXS_QUALITY", q_env[p], 1);
+    if (vk_tex_set_quality) vk_tex_set_quality(p);
     if (apply_live) dm_game_quality_patch(p);
     LOG("[graphics] graphics preset: %s", q_names[p]);
 }

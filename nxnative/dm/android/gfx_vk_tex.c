@@ -856,6 +856,7 @@ uint64_t g_view_drop_gen = 1;   // changes only when views/images are destroyed 
 uint64_t g_pkg_rel_gen = 1;     // changes when vk_tex_sweep releases write protection on packaged textures
 uint64_t g_samp_gen = 1;  // changes whenever a sampler ID is registered with other parameters (gfx_vk_exec.c samp_cached and the descriptor set memo)
 static samp_par *g_sreg; static uint8_t *g_sreg_ok; static VkSampler *g_samp; static VkSampler *g_samp_unclamped; static int g_nsreg;
+static int g_vk_tex_quality = 2;
 // Samplers as a bind saw them. Super Mario Odyssey hands out sampler IDs from a cache of slots and registers a slot again with other parameters while a command
 // buffer it has not submitted yet still binds that ID: the first pass of its bloom (a 400x228 chain, the level read chosen by the sampler's LOD range 0..0) bound a
 // sampler that was then registered again as LOD 1..1 to 3..3, and read the chain's previous upsampled level. The bloom came out 2.7 times too strong for that frame:
@@ -932,6 +933,15 @@ static VkSampler make_sampler_ex(const samp_par *p, int unclamped) {
         ci.anisotropyEnable = VK_FALSE;
         ci.maxAnisotropy = 1.0f;
     } else if ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull) {
+        if (dm_program_index() == 1 && !p->cmp_mode && !p->reduction && p->minf >= 2 && ci.maxLod >= 2.0f) {
+            int q = __atomic_load_n(&g_vk_tex_quality, __ATOMIC_RELAXED);
+            if (q == 0) {
+                ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+                ci.mipLodBias = fminf(fminf(15.99f, bias_limit), ci.mipLodBias + 1.5f);
+            } else if (q == 1) {
+                ci.mipLodBias = fminf(fminf(15.99f, bias_limit), ci.mipLodBias + 0.5f);
+            }
+        }
         // Disable anisotropic filtering on Sonic X Shadow Generations to cut TMU bandwidth and GPU heat.
         ci.anisotropyEnable = VK_FALSE;
         ci.maxAnisotropy = 1.0f;
@@ -978,8 +988,25 @@ void mtl_reg_samp(int sid, const samp_par *sp) {
         g_sreg[sid] = *sp; g_sreg_ok[sid] = 1; g_samp[sid] = g_samp_unclamped[sid] = VK_NULL_HANDLE; g_sseq[sid] = __atomic_add_fetch(&g_sregs, 1, __ATOMIC_RELEASE); __atomic_fetch_add(&g_samp_gen, 1, __ATOMIC_RELEASE); }   // samplers are cached by parameters below
     pthread_mutex_unlock(&g_rmu);
 }
-static nvn_hmap g_samp_cache = {.klen = sizeof(samp_par)};   // samp_par → VkSampler (VkSamplers are never destroyed: few distinct parameter sets)
-static nvn_hmap g_samp_cache_unclamped = {.klen = sizeof(samp_par)};
+static int samp_cache_slot(void) {
+    return ((DM_GAME_PROGRAM_ID & ~0xfffull) == 0x01005EA01C0FC000ull && dm_program_index() == 1)
+        ? __atomic_load_n(&g_vk_tex_quality, __ATOMIC_RELAXED) : 2;
+}
+void vk_tex_set_quality(int preset) {
+    int p = preset < 0 ? 0 : preset > 2 ? 2 : preset;
+    pthread_mutex_lock(&g_rmu);
+    if (__atomic_load_n(&g_vk_tex_quality, __ATOMIC_RELAXED) != p) {
+        __atomic_store_n(&g_vk_tex_quality, p, __ATOMIC_RELEASE);
+        if (g_nsreg > 0) {
+            if (g_samp) memset(g_samp, 0, (size_t)g_nsreg * sizeof *g_samp);
+            if (g_samp_unclamped) memset(g_samp_unclamped, 0, (size_t)g_nsreg * sizeof *g_samp_unclamped);
+        }
+        __atomic_fetch_add(&g_samp_gen, 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&g_rmu);
+}
+static nvn_hmap g_samp_cache[3] = {{.klen = sizeof(samp_par)}, {.klen = sizeof(samp_par)}, {.klen = sizeof(samp_par)}};   // samp_par → VkSampler per quality preset (VkSamplers are never destroyed: few distinct parameter sets)
+static nvn_hmap g_samp_cache_unclamped[3] = {{.klen = sizeof(samp_par)}, {.klen = sizeof(samp_par)}, {.klen = sizeof(samp_par)}};
 static const samp_par *samp_at(int sid, uint64_t seq);
 void vk_samp_describe_at(int sid, uint64_t seq, char *out, size_t n) {   // the registered parameters a bind made after seq registrations sees (traces; 0: the newest)
     pthread_mutex_lock(&g_rmu);
@@ -999,9 +1026,9 @@ static const samp_par *samp_at(int sid, uint64_t seq) {   // under g_rmu: the ve
 VkSampler vk_samp_at_ex(int sid, uint64_t seq, int nearest, int unclamped) {   // the sampler a bind made after seq registrations sees (gfx_vk_exec.c samp_for)
     pthread_mutex_lock(&g_rmu);
     VkSampler s = VK_NULL_HANDLE; const samp_par *q = samp_at(sid, seq);
-    if (q) { samp_par p = *q;
+    if (q) { samp_par p = *q; int qi = samp_cache_slot();
         if (nearest) { p.magf = 0; p.minf = p.minf == 1 ? 0 : p.minf == 3 || p.minf == 4 || p.minf == 5 ? 2 : p.minf; p.aniso = 1; p.reduction = 0; }
-        nvn_hmap *hm = !nearest && unclamped ? &g_samp_cache_unclamped : &g_samp_cache;
+        nvn_hmap *hm = !nearest && unclamped ? &g_samp_cache_unclamped[qi] : &g_samp_cache[qi];
         if (!(s = nvn_hm_get(hm, &p)) && (s = make_sampler_ex(&p, !nearest && unclamped))) nvn_hm_put(hm, &p, s); }
     pthread_mutex_unlock(&g_rmu);
     return s;
@@ -1011,8 +1038,9 @@ VkSampler vk_samp_by_id(int sid) {
     pthread_mutex_lock(&g_rmu);
     VkSampler s = VK_NULL_HANDLE;
     if (sid > 0 && sid < g_nsreg && g_sreg_ok[sid]) {
+        int qi = samp_cache_slot();
         s = g_samp[sid];
-        if (!s) { s = nvn_hm_get(&g_samp_cache, &g_sreg[sid]); if (!s) { s = make_sampler_ex(&g_sreg[sid], 0); if (s) nvn_hm_put(&g_samp_cache, &g_sreg[sid], s); } g_samp[sid] = s; }
+        if (!s) { s = nvn_hm_get(&g_samp_cache[qi], &g_sreg[sid]); if (!s) { s = make_sampler_ex(&g_sreg[sid], 0); if (s) nvn_hm_put(&g_samp_cache[qi], &g_sreg[sid], s); } g_samp[sid] = s; }
     }
     pthread_mutex_unlock(&g_rmu);
     return s;
@@ -1021,8 +1049,9 @@ VkSampler vk_samp_by_id_unclamped(int sid) {
     pthread_mutex_lock(&g_rmu);
     VkSampler s = VK_NULL_HANDLE;
     if (sid > 0 && sid < g_nsreg && g_sreg_ok[sid]) {
+        int qi = samp_cache_slot();
         s = g_samp_unclamped[sid];
-        if (!s) { s = nvn_hm_get(&g_samp_cache_unclamped, &g_sreg[sid]); if (!s) { s = make_sampler_ex(&g_sreg[sid], 1); if (s) nvn_hm_put(&g_samp_cache_unclamped, &g_sreg[sid], s); } g_samp_unclamped[sid] = s; }
+        if (!s) { s = nvn_hm_get(&g_samp_cache_unclamped[qi], &g_sreg[sid]); if (!s) { s = make_sampler_ex(&g_sreg[sid], 1); if (s) nvn_hm_put(&g_samp_cache_unclamped[qi], &g_sreg[sid], s); } g_samp_unclamped[sid] = s; }
     }
     pthread_mutex_unlock(&g_rmu);
     return s;
@@ -1033,8 +1062,9 @@ VkSampler vk_samp_by_id_nearest(int sid) {   // cached by its parameters, as the
     pthread_mutex_lock(&g_rmu);
     VkSampler s = VK_NULL_HANDLE;
     if (sid > 0 && sid < g_nsreg && g_sreg_ok[sid]) {
+        int qi = samp_cache_slot();
         samp_par p = g_sreg[sid]; p.magf = 0; p.minf = p.minf == 1 ? 0 : p.minf == 3 || p.minf == 4 || p.minf == 5 ? 2 : p.minf; p.aniso = 1; p.reduction = 0;
-        if (!(s = nvn_hm_get(&g_samp_cache, &p)) && (s = make_sampler(&p))) nvn_hm_put(&g_samp_cache, &p, s);
+        if (!(s = nvn_hm_get(&g_samp_cache[qi], &p)) && (s = make_sampler(&p))) nvn_hm_put(&g_samp_cache[qi], &p, s);
     }
     pthread_mutex_unlock(&g_rmu);
     return s;

@@ -1091,16 +1091,24 @@ int main(void) {
     //    (0x16fa398, 0x16f7ff8, 0x16fe014, 0x170a37c, 0x1701348, 0x170dc78, 0x171a4d0, 0x171a4e8, 0x1702c20, 0x1701df0, 0x1726e20)
     //    must stay untouched so Low/Medium never ghost a static background frame.
     struct { uint32_t off, low, med, high; } sh_cases[] = {
+        {0x16fa408u, 0x1400025bu, 0x54004b61u, 0x54004b61u}, // BloomJob::Execute early return
         {0x16fa86cu, 0x1e2703ebu, 0xbd40070bu, 0xbd40070bu}, // BloomJob::Execute bloomScale = 0.0f
         {0x16fc234u, 0x2a1f03e9u, 0x39400129u, 0x39400129u}, // Tonemap FxBloomParameter->enable
         {0x16dcec8u, 0x2a1f03e8u, 0x39400128u, 0x39400128u}, // CombineJob FxBloomParameter->enable
         {0x16d4cc8u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u}, // DeferredShadingJob enable_ssss
         {0x16d5b2cu, 0x2a1f03e8u, 0x2a1f03e8u, 0x39408108u}, // DeferredShadingJob enable_ssss_trans
+        {0x16d4d24u, 0x2a1f03e8u, 0x3940d108u, 0x3940d108u}, // DeferredShadingJob FxSHLightFieldParameter->enable
+        {0x16d4ce0u, 0x2a1f03f5u, 0x39404015u, 0x39404015u}, // DeferredShadingJob FxOcclusionCapsuleParameter->enable
+        {0x16d5aacu, 0x2a1f03e8u, 0x2a1f03e8u, 0x1a9f07e8u}, // DeferredShadingJob enable_local_light_shadow
+        {0x1695f3cu, 0x2a1f03e8u, 0x39404008u, 0x39404008u}, // SceneParam FxOcclusionCapsuleParameter UBO enable
+        {0x169600cu, 0x29007d1fu, 0x2d000500u, 0x2d000500u}, // SceneParam FxDetailParameter UBO
         {0x17182acu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // SSAOJob::UpdateEnable
         {0x17182bcu, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002a8u}, // SSAOJob valid-bit guard
         {0x16d4cd4u, 0x2a1f03f3u, 0x2a1f03f3u, 0x39402013u}, // DeferredShadingJob enable_ao read
+        {0x16d4ee8u, 0x2a1f03e8u, 0x2a1f03e8u, 0x1a9f07e8u}, // DeferredShadingJob enable_ssao OR result
         {0x16d5078u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400d08u}, // DeferredShadingJob SSAO type==11 read
         {0x16ef578u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39402008u}, // SSAO consumer enable
+        {0x1695f20u, 0x1e2703e0u, 0x1e2703e0u, 0x1e280da0u}, // SceneParam u_ao_param.x = 0.0f
         {0x1706f8cu, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // RLRJob::UpdateEnable
         {0x1695ac4u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002c8u}, // RLR UBO enable #1
         {0x1695af4u, 0x2a1f03e8u, 0x2a1f03e8u, 0x394002c8u}, // RLR UBO enable #2
@@ -1116,6 +1124,15 @@ int main(void) {
         {0x166d448u, 0x2a1f03e1u, 0x2a1f03e1u, 0x1a9f07e1u}, // VolumetricShadow UpdateEnable
         {0x1699810u, 0x2a1f03e9u, 0x2a1f03e9u, 0x39400109u}, // VolumetricShadow scatter #1
         {0x1699820u, 0x2a1f03e8u, 0x2a1f03e8u, 0x39400108u}, // VolumetricShadow scatter #2
+        {0x173568cu, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // Shadow UBO FxShadowMapParameter->enable
+        {0x17356a8u, 0x52800089u, 0x52800049u, 0x52800089u}, // Shadow UBO max cascades mov
+        {0x17356acu, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // Shadow UBO max cascades cmp
+        {0x1735bc4u, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // Shadow cascade split loop enable
+        {0x1735bfcu, 0x52800089u, 0x52800049u, 0x52800089u}, // Shadow cascade split loop mov
+        {0x1735c00u, 0x7100111fu, 0x7100091fu, 0x7100111fu}, // Shadow cascade split loop cmp
+        {0x173813cu, 0x2a1f03e8u, 0x39400508u, 0x39400508u}, // ShadowMapRenderJob::UpdateEnable enable
+        {0x17388a0u, 0x2a1f03e9u, 0x39400509u, 0x39400509u}, // ShadowMapRenderJob::Execute enable
+        {0x16ebb2cu, 0x2a1f03e8u, 0x39400508u, 0x39400508u}, // enable_shadow shader bool
         {0x17389a4u, 0xb24002b5u, 0xb24006b5u, 0xb2400eb5u}, // Shadow cascades mask (0/2/4)
         {0x1738998u, 0x92400135u, 0x92400535u, 0x92400d35u},
         {0x1738960u, 0x52800029u, 0x52800049u, 0x52800089u},
@@ -1172,6 +1189,7 @@ int main(void) {
         {0x2282c30u, 0x52800029u, 0x52800049u, 0xb95fc289u},
         {0x228a8e4u, 0xd503201fu, 0xd503201fu, 0x0d408180u},
         {0x228b170u, 0x2a1f03ecu, 0x3956818cu, 0x3956818cu},
+        {0x2286fa8u, 0xd503201fu, 0x6e040420u, 0x6e040420u},
     };
     size_t nso = sizeof so_cases / sizeof so_cases[0];
     for (size_t i = 0; i < nso; i++) wr32(m, so_cases[i].off, so_cases[i].high);
@@ -1276,16 +1294,22 @@ class TestOpt39QualityAndDescriptorCache(unittest.TestCase):
 
         sh_data = shadow_bin.read_bytes()
         sh_expected = {
-            0x16fa86c: 0xbd40070b, 0x16fc234: 0x39400129, 0x16dcec8: 0x39400128,
+            0x16fa408: 0x54004b61, 0x16fa86c: 0xbd40070b, 0x16fc234: 0x39400129, 0x16dcec8: 0x39400128,
             0x16d4cc8: 0x39400108, 0x16d5b2c: 0x39408108,
+            0x16d4d24: 0x3940d108, 0x16d4ce0: 0x39404015, 0x16d5aac: 0x1a9f07e8,
+            0x1695f3c: 0x39404008, 0x169600c: 0x2d000500,
             0x17182ac: 0x1a9f07e1, 0x17182bc: 0x394002a8,
-            0x16d4cd4: 0x39402013, 0x16d5078: 0x39400d08, 0x16ef578: 0x39402008,
+            0x16d4cd4: 0x39402013, 0x16d4ee8: 0x1a9f07e8, 0x16d5078: 0x39400d08, 0x16ef578: 0x39402008,
+            0x1695f20: 0x1e280da0,
             0x1706f8c: 0x1a9f07e1, 0x1695ac4: 0x394002c8, 0x1695af4: 0x394002c8, 0x16ef554: 0x39402008,
             0x1283338: 0x1a9f07e1,
             0x16cde34: 0x394892a9, 0x16f2f84: 0x394002a8, 0x16f2fa0: 0x394002a8,
             0x16e7148: 0xb4001748, 0x1694828: 0x39400348, 0x1694e5c: 0x3940b348,
             0x16ecc38: 0x394002a8,
             0x166d448: 0x1a9f07e1, 0x1699810: 0x39400109, 0x1699820: 0x39400108,
+            0x173568c: 0x39400509, 0x17356a8: 0x52800089, 0x17356ac: 0x7100111f,
+            0x1735bc4: 0x39400509, 0x1735bfc: 0x52800089, 0x1735c00: 0x7100111f,
+            0x173813c: 0x39400508, 0x17388a0: 0x39400509, 0x16ebb2c: 0x39400508,
             0x17389a4: 0xb2400eb5, 0x1738998: 0x92400d35,
             0x1738960: 0x52800089, 0x1738964: 0x7100111f, 0x1738a40: 0xaa1503e2,
             0x173c7bc: 0x39400509, 0x173138c: 0x39400509, 0x172ee6c: 0x3941b108,
@@ -1300,7 +1324,7 @@ class TestOpt39QualityAndDescriptorCache(unittest.TestCase):
             self.assertEqual(got, want, f'Shadow +{off:#x}: {got:#x} != {want:#x}')
 
         so_data = sonic_bin.read_bytes()
-        so_expected = {0x2282c30: 0xb95fc289, 0x228a8e4: 0x0d408180, 0x228b170: 0x3956818c}
+        so_expected = {0x2282c30: 0xb95fc289, 0x228a8e4: 0x0d408180, 0x228b170: 0x3956818c, 0x2286fa8: 0x6e040420}
         for off, want in so_expected.items():
             got = struct.unpack_from('<I', so_data, off)[0]
             self.assertEqual(got, want, f'Sonic +{off:#x}: {got:#x} != {want:#x}')
@@ -1692,6 +1716,30 @@ int main(void) {
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             res = subprocess.run([str(exe)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+
+class TestOpt44LiveQualityPresets(unittest.TestCase):
+    def test_opt44_loader_and_vulkan_tex_quality_wiring(self):
+        import re
+        loader_src = (ROOT / 'nxnative/dm/host/loader.c').read_text(encoding='utf-8')
+        front_src = FRONT_SRC.read_text(encoding='utf-8')
+        tex_src = (ROOT / 'nxnative/dm/android/gfx_vk_tex.c').read_text(encoding='utf-8')
+
+        self.assertIn('game_code_word words[80] = {0};', loader_src)
+        qual_fn = csrc.between(loader_src, 'void dm_game_quality_patch(int preset) {', 'void load_modules(')
+        sh_body, so_body = qual_fn.split('} else {')
+        self.assertEqual(len(re.findall(r'\{main,\s*0x[0-9a-fA-F]+u?,', sh_body)), 60)
+        self.assertEqual(len(re.findall(r'\{main,\s*0x[0-9a-fA-F]+u?,', so_body)), 4)
+
+        self.assertIn('vk_tex_set_quality(p);', front_src)
+        self.assertIn('void vk_tex_set_quality(int preset)', tex_src)
+        self.assertIn('static nvn_hmap g_samp_cache[3]', tex_src)
+        self.assertIn('static nvn_hmap g_samp_cache_unclamped[3]', tex_src)
+        self.assertIn('__atomic_fetch_add(&g_samp_gen, 1, __ATOMIC_RELEASE)', tex_src)
+        self.assertIn('dm_program_index() == 1 && !p->cmp_mode && !p->reduction && p->minf >= 2 && ci.maxLod >= 2.0f', tex_src)
+        # Preserve Shadow Act Select shadow model / repeating sampler maxLod = 0.0f clamp.
+        self.assertIn('dm_program_index() == 0 && !unclamped', tex_src)
+        self.assertIn('ci.maxLod = 0.0f;', tex_src)
 
 
 if __name__ == '__main__':
