@@ -1,0 +1,143 @@
+name: Build driver import
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: eeef6b88e066582c46f4f482b1d47a6be0dcfc22   # release opt55
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - run: python -m pip install -r requirements.txt
+      - name: Add driver import
+        run: |
+          mkdir -p "$RUNNER_TEMP/host"
+          base64 -d <<'END' | gunzip > "$RUNNER_TEMP/driver-import.patch"
+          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
+          Xot15z/9GRPjYjQAAA==
+          END
+          base64 -d <<'END' | gunzip > "$RUNNER_TEMP/host/merge_apk.py"
+          H4sIAAAAAAAC/3VUTW/bMAy9+1ew3cFS4brdhl28ZsMOxQ4FigLFgAFBYDiRnCixJUFSvhbkv4+U
+          nTRN2xwcWaYeHx8f9eniZundzVjpG6lXYLdhZvTX5PLy8mkZIMwkODleqiZAo8ainRkfcm+g0gIm
+          TeW99LmQG1A6GHj++/z7+rEKaiXzyi5ikFdTDSrAWoUZbM3SgVlrWMhtniR/fDWVBfRJoZVuKks8
+          mNst3PmNn17rCIYUrPkBd2f4uFObRkjXgRPXsDbQsa1VIz1GmGWIsZhM+hjjqxYfhE7clJ5eE5u5
+          RwZMyw0WbTBOefATp2zgUOFyXdkyLJ1WFsnlJE+iWmtcADqYgfEZ+K1PElVDIzXDdV656YrDxQC+
+          FQngz1XKS3je+iDb+40KrCyFmZQlT6g+PO8mWcce8VD8ARxQhp+LUUIvtgqzXGkvXWC3lLXbmRul
+          WQeS6k0nWopr0dIT2+CMEnFpFynnSe1MC7jumtPVQYlF+U/ZLPasXH3JYCp1ieJkMMGEx1PCIbw7
+          nOvsITJ4uL9/ivUfWFVjT/8M6+IwGLzZxxr5B8qk+M2iBO3SIzMJFQhV19JJ3XUWIhfqptIU9+vp
+          IeUJmTMDsuPgtTS9qOmphVOevR90YmvErI0Di1mAHdF70lipNuGIoTwRY7b/+m5Zddoq79FysLN7
+          BE+wHqckeqfMcCYs9bzXk0U3kKYZdJkfjZZdfhL5Fc1IBDkO5fB2BESZhIEeffSRyNHlKB3M0OLa
+          nA50AfgJx/Zs5H4SaXRE7MGZyIcXoZzGEWPn7S5LOoV2R+HTd+cv5af2kRvlg2d9tl7WOOnG4oQd
+          9mk86xfNF3PkRWB5YyrBah6/YDBu73RBFxXDqSSNcGxXJNNinivUxDMee0oTm5Lh0308O3HUlvE2
+          oDJku5ncsMV82IWMeCIbL4uTLP3QMP69P0qBRJe/XwGqsU7Py4gViGVr2e7qinj74N7wRtl64vus
+          p1xQzpwo0h5Wn7zkw5miXONXyep87RCE9TPPro73AOvtw8madAe4gFeHdaRgna6dCRJ2iLkHHB0t
+          GimgvxnIyQXs6G/PU578B9QO7h1kBgAA
+          END
+          base64 -d <<'END' | gunzip > "$RUNNER_TEMP/host/build_on_phone.sh"
+          H4sIAAAAAAAC/3VS0W4TMRB891cMDqqo1DvTVypeUEIjUaiUIIFACPnOmzsrd7Zl+0gO2n/HTtLS
+          tOXFsr27szuzM3khlIxyf9S2LyP5ftiKle4oiCF4UWkjKhlaNsG7QXcqYPl1eVno3lkfS+nW0Aaf
+          d1VYedsjtoTB/NbOkcKljvOhQpUrIY3aF3+SUf+iu+Kp3ZjOSlWyQBEFsflsMXvLX76qFdKptDey
+          p3R9zU85Tk7gNuqUs+lVyplff5yJEK2XDQl1AAqcfblefLgPb0PDGfuOIuNNrzh+4OYGf0B1a8EX
+          g8GedZH6D644wGGlfYhnkF1nN5B1TSGcZXYGnqIfS34B2uqI8wvcZvTVDl08Yvio2xP+AcbGLMNo
+          B3+vBVa2U+SPezC3blJmiGkkFCPcGFtr0OjI+nWSCYVLI2Tq/I5tfghPzh7GSLmoO2sIRaHIxRbn
+          aGN04Y0QKdYOVZlcIJbvZ9+W5BsaH9I5wmN1bpZXJfqc+TOxKd3I75KOP4HJzhhBN0abBmsaM/Xa
+          k4zJJhUFrQg6y51Msk6ToSVP7EDxWcwjds9Lvx/wYfSfbznbb2Sa1Cifmjr8fyfsL5wHbAo2AwAA
+          END
+          git apply "$RUNNER_TEMP/driver-import.patch"
+      - run: python nxnative/dm/android/build.py --game 01005EA01C0FC000 --ndk "$ANDROID_NDK_LATEST_HOME" --release --lib --jobs 4 --out "$RUNNER_TEMP/host"
+      - name: classes.dex
+        run: |
+          python - <<'PY'
+          import os, shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, 'nxnative/dm/android/tools')
+          from pack_sxsg_apk import compile_dex
+          tmp = Path(os.environ['RUNNER_TEMP'])
+          shutil.copy(compile_dex(Path(os.environ['ANDROID_HOME']), tmp / 'dexwork'), tmp / 'host' / 'classes.dex')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sxsg-driver-import
+          path: |
+            ${{ runner.temp }}/host/libdmhost.so
+            ${{ runner.temp }}/host/classes.dex
+            ${{ runner.temp }}/host/merge_apk.py
+            ${{ runner.temp }}/host/build_on_phone.sh
+          if-no-files-found: error
